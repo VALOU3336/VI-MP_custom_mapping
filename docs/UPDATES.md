@@ -1,6 +1,6 @@
 # Updates and release channels
 
-`vimp.exe` updates itself from this repo's GitHub releases (`cli/src/update.rs`). There are two channels:
+`vimp.exe` updates itself from the [custom mapping fork’s GitHub releases](https://github.com/VALOU3336/VI-MP_custom_mapping/releases) (`cli/src/update.rs`). There are two channels:
 
 | Channel | Built from | GitHub release | Tag | Who gets it |
 |---|---|---|---|---|
@@ -75,7 +75,7 @@ The same zip can be built by hand: `tools\build.cmd <ViceHook folder>`, then
 - Before installing, `vimp.exe` checks the zip's SHA-256 (worked out in `cli/src/update.rs`, no other program)
   against GitHub's digest of the asset and the zip's line in `SHA256SUMS.txt`. Both must agree when both are
   there; a release with neither is refused, and so is a file that does not match (it is deleted).
-- Only HTTPS addresses under `https://github.com/bcortezf/VI-MP/releases/download/` are downloaded (GitHub's
+- Only HTTPS addresses under `https://github.com/VALOU3336/VI-MP_custom_mapping/releases/download/` are downloaded (GitHub's
   redirect to its download host must be HTTPS too), except in a test with `VIMP_UPDATE_URL` (below).
 - Updates replace the files beside `vimp.exe`. Never replaced: `config.ini`, `vimp.ini`, and any file
   already in the `server` folder (`server.cfg`, resources).
@@ -83,7 +83,7 @@ The same zip can be built by hand: `tools\build.cmd <ViceHook folder>`, then
 
 ## Testing an update without GitHub
 
-`VIMP_UPDATE_URL` replaces the API address and `VIMP_FAKE_VERSION` the version vimp.exe believes it is:
+In debug builds, `VIMP_UPDATE_URL` replaces the API address and `VIMP_FAKE_VERSION` the version vimp.exe believes it is:
 
 ```
 set VIMP_UPDATE_URL=file:///C:/test/fake-api.json

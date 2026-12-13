@@ -32,7 +32,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 
 | Type | Name | Body | Direction, when |
 |---|---|---|---|
-| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password, u64 session number, 32 bytes mapping revision | client: every 1 s until WELCOME or REFUSE |
+| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + join ticket, u64 session number, 32 bytes mapping revision | client: every 1 s until WELCOME or REFUSE |
 | 16 | CONNECTING | u64 the HELLO's session number (0: it had none), u16 + text (UTF-8, at most 512 bytes) | server: not let in yet (below); an older client ignores it |
 | 2 | MOVE | u16 net, u32 seq, u32 t, pose | client: 20 Hz, for each entity it owns; the server drops a seq not newer than the last |
 | 3 | BYE | (none) | client, on leaving |
@@ -330,7 +330,11 @@ For a [server mapping](MAPPING.md), the revision is the SHA-256 of the bytes ser
 When the server is configured to publish the native kit, the same route also serves `MapLoader.asi`
 and `ViceHook.dll`. Before accepting either download, the launcher checks the required digest against
 the builds approved in VI:MP. It checks the byte count and SHA-256 before caching the binary.
-Locked servers require the join password hex-encoded in the `X-Vimp-Password` header for these requests.
+Locked servers serve mapping files through HTTPS on the same TCP port. The launcher checks the
+server certificate and sends the password in the `X-Vimp-Password` header inside TLS. A subsequent
+`POST /vimp/join-ticket` over HTTPS returns a temporary ticket. The UDP HELLO carries that ticket
+in the original password field. The first accepted socket claims the ticket, which expires after
+15 minutes. A locked server rejects plaintext requests for the mapping and the ticket.
 The game sends the revision in HELLO after the launcher has prepared the publication. The server checks
 it before admitting the client, including when a restart changes the publication.
 

@@ -65,7 +65,7 @@ std::string g_dir;  // this plugin's folder, with a trailing backslash
 
 struct Settings {
     std::string server = "127.0.0.1:7788";
-    std::string password;                    // password (or VIMP_PASSWORD): the server's sv_password, sent in HELLO
+    std::string joinTicket;                  // temporary ticket obtained by the launcher over HTTPS
     std::array<uint8_t, 32> mappingRevision{};
     bool hasMapping = false;
     std::string name;
@@ -534,7 +534,12 @@ void loadSettings() {
         g_logName = iniString("log", who.empty() ? "vimp.log" : "vimp-" + who + ".log");
     }
     keepPreviousLog();  // before the first line opens the log anew
-    g_cfg.password = iniString("password", "");
+    char ticket[65]{};
+    const DWORD ticketLen = GetEnvironmentVariableA("VIMP_JOIN_TICKET", ticket, sizeof ticket);
+    if (ticketLen == 64 && std::all_of(ticket, ticket + ticketLen, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
+        g_cfg.joinTicket.assign(ticket, ticketLen);
+    else
+        g_cfg.joinTicket.clear();
     char mapping[65]{};
     g_cfg.hasMapping = GetEnvironmentVariableA("VIMP_MAPPING_REVISION", mapping, sizeof mapping) == 64;
     auto hexDigit = [](char c) {
@@ -6050,14 +6055,11 @@ void tickBody() {
         Writer w(HELLO);
         w.put<uint16_t>(kVersion);
         w.str(g_cfg.name);
-        // After the name, always: the install's key (may be empty), the server's password (sv_password, may be
-        // empty), then this start's session number. An older server reads the key and the password where they
-        // always were, and nothing after them.
+        // After the name: the install's key, the temporary HTTPS join ticket, then the session number.
         w.put<uint8_t>(static_cast<uint8_t>(g_installKey.size()));
         for (char c : g_installKey) w.put<uint8_t>(static_cast<uint8_t>(c));
-        size_t n = g_cfg.password.size() < 64 ? g_cfg.password.size() : 64;
-        w.put<uint8_t>(static_cast<uint8_t>(n));
-        for (size_t i = 0; i < n; i++) w.put<uint8_t>(static_cast<uint8_t>(g_cfg.password[i]));
+        w.put<uint8_t>(static_cast<uint8_t>(g_cfg.joinTicket.size()));
+        for (char c : g_cfg.joinTicket) w.put<uint8_t>(static_cast<uint8_t>(c));
         if (!g_session) g_session = newSession();
         w.put<uint64_t>(g_session);
         if (g_cfg.hasMapping) {

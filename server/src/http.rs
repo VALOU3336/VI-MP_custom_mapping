@@ -6,9 +6,13 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+
+use rustls::{pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer}, ServerConfig, ServerConnection, StreamOwned};
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 use std::time::{Duration, Instant};
-use crate::mapping::Publication;
+use crate::{auth::JoinAuth, mapping::Publication};
+use vimp_proto::JOIN_TICKET_PATH;
 
 const MAX_CONNECTIONS: usize = 16;
 const MAX_REQUEST: usize = 4096;
@@ -96,6 +100,8 @@ pub struct Http {
     listener: TcpListener,
     active: Arc<AtomicUsize>,
     mapping: Option<Arc<Publication>>,
+    tls: Option<Arc<ServerConfig>>,
+    auth: Option<Arc<JoinAuth>>,
 }
 
 struct RequestSlot(Arc<AtomicUsize>);
@@ -107,10 +113,13 @@ impl Drop for RequestSlot {
 }
 
 impl Http {
-    pub fn bind(addr: &str, mapping: Option<Arc<Publication>>) -> std::io::Result<Http> {
+    pub fn bind(addr: &str, mapping: Option<Arc<Publication>>, tls: Option<Arc<ServerConfig>>, auth: Option<Arc<JoinAuth>>) -> std::io::Result<Http> {
+        if tls.is_none() && (auth.is_some() || mapping.as_ref().is_some_and(|m| m.locked())) {
+            return Err(std::io::Error::other("password-protected servers require a TLS certificate and private key"));
+        }
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
-        Ok(Http { listener, active: Arc::new(AtomicUsize::new(0)), mapping })
+        Ok(Http { listener, active: Arc::new(AtomicUsize::new(0)), mapping, tls, auth })
     }
 
     /// Answers the requests that are waiting (a few at most, so a flood cannot hold the game's tick).
@@ -122,17 +131,46 @@ impl Http {
             let Ok((stream, _)) = self.listener.accept() else { return };
             self.active.fetch_add(1, Ordering::Relaxed);
             let slot = RequestSlot(self.active.clone());
-            let (info, mapping) = (info(), self.mapping.clone());
+            let (info, mapping, tls, auth) = (info(), self.mapping.clone(), self.tls.clone(), self.auth.clone());
             let _ = std::thread::Builder::new().name("vimp-http".into()).spawn(move || {
                 let _slot = slot;
-                let _ = respond(stream, &info, mapping.as_deref());
+                let _ = serve(stream, &info, mapping.as_deref(), tls, auth.as_deref());
             });
         }
     }
 }
 
-fn respond(mut stream: TcpStream, info: &Info, mapping: Option<&Publication>) -> std::io::Result<()> {
+pub fn tls_config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, String> {
+    let certificates = CertificateDer::pem_file_iter(cert)
+        .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| format!("{}: {e}", cert.display()))?;
+    let private_key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{}: {e}", key.display()))?;
+    ServerConfig::builder().with_no_client_auth().with_single_cert(certificates, private_key)
+        .map(Arc::new).map_err(|e| format!("TLS configuration: {e}"))
+}
+
+fn serve(stream: TcpStream, info: &Info, mapping: Option<&Publication>, tls: Option<Arc<ServerConfig>>, auth: Option<&JoinAuth>) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut first = [0];
+    if stream.peek(&mut first)? == 0 {
+        return Ok(());
+    }
+    let socket = stream.try_clone()?;
+    if first[0] == 22 {
+        let config = tls.ok_or_else(|| std::io::Error::other("TLS is disabled"))?;
+        let conn = ServerConnection::new(config).map_err(std::io::Error::other)?;
+        let mut secure = StreamOwned::new(conn, stream);
+        respond(&mut secure, &socket, true, info, mapping, auth)?;
+        secure.conn.send_close_notify();
+        secure.flush()
+    } else {
+        respond(stream, &socket, false, info, mapping, auth)
+    }
+}
+
+fn respond(mut stream: impl Read + Write, socket: &TcpStream, encrypted: bool, info: &Info, mapping: Option<&Publication>, auth: Option<&JoinAuth>) -> std::io::Result<()> {
     let read_deadline = Instant::now() + Duration::from_secs(2);
     let mut buffer = [0; MAX_REQUEST];
     let mut used = 0;
@@ -141,7 +179,7 @@ fn respond(mut stream: TcpStream, info: &Info, mapping: Option<&Publication>) ->
         if remaining.is_zero() || used == buffer.len() {
             return Ok(());
         }
-        stream.set_read_timeout(Some(remaining))?;
+        socket.set_read_timeout(Some(remaining))?;
         let n = stream.read(&mut buffer[used..])?;
         if n == 0 {
             return Ok(());
@@ -152,12 +190,30 @@ fn respond(mut stream: TcpStream, info: &Info, mapping: Option<&Publication>) ->
     let mut lines = req.lines();
     let mut first = lines.next().unwrap_or("").split_whitespace();
     let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    let password = lines.take_while(|line| !line.is_empty()).filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| key.eq_ignore_ascii_case("X-Vimp-Password")).map(|(_, value)| value.trim());
     let mut cors = "";
     let json;
-    let (status, content_type, body): (&str, &str, &[u8]) = if method == "GET" && path.starts_with(vimp_proto::mapping::HTTP_ROOT) {
-        let password = lines.take_while(|line| !line.is_empty()).filter_map(|line| line.split_once(':'))
-            .find(|(key, _)| key.eq_ignore_ascii_case("X-Vimp-Password")).map(|(_, value)| value.trim());
-        mapping.map_or(("404 Not Found", "text/plain", b"No mapping configured".as_slice()), |m| m.respond(path, password))
+    let ticket;
+    let (status, content_type, body): (&str, &str, &[u8]) = if method == "POST" && path == JOIN_TICKET_PATH {
+        match auth.filter(|auth| encrypted && auth.accepts_password(password)) {
+            Some(auth) => match auth.issue(socket.peer_addr()?.ip(), Instant::now()) {
+                Ok(value) => {
+                    ticket = value;
+                    ("200 OK", "text/plain", ticket.as_bytes())
+                }
+                Err(_) => ("503 Service Unavailable", "text/plain", b"Could not issue a join ticket"),
+            },
+            None => ("403 Forbidden", "text/plain", b"HTTPS and the correct server password are required"),
+        }
+    } else if method == "GET" && path.starts_with(vimp_proto::mapping::HTTP_ROOT) {
+        if !encrypted && (password.is_some() || auth.is_some() || mapping.is_some_and(Publication::locked)) {
+            ("403 Forbidden", "text/plain", b"Password-protected mapping downloads require HTTPS")
+        } else if auth.is_some_and(|auth| !auth.accepts_password(password)) {
+            ("403 Forbidden", "text/plain", b"Incorrect server password")
+        } else {
+            mapping.map_or(("404 Not Found", "text/plain", b"No mapping configured".as_slice()), |m| m.respond(path, password))
+        }
     } else {
         cors = "Access-Control-Allow-Origin: *\r\n";
         json = (method == "GET").then(|| info.respond(path)).flatten();
@@ -166,8 +222,8 @@ fn respond(mut stream: TcpStream, info: &Info, mapping: Option<&Publication>) ->
             None => ("404 Not Found", "application/json; charset=utf-8", b"{\"error\":\"not found\"}"),
         }
     };
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{cors}Connection: close\r\n\r\n", body.len())?;
+    socket.set_write_timeout(Some(Duration::from_secs(5)))?;
+    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{cors}Cache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut remaining = body;
     while !remaining.is_empty() {
@@ -175,14 +231,14 @@ fn respond(mut stream: TcpStream, info: &Info, mapping: Option<&Publication>) ->
         if time.is_zero() {
             break;
         }
-        stream.set_write_timeout(Some(time.min(Duration::from_secs(5))))?;
+        socket.set_write_timeout(Some(time.min(Duration::from_secs(5))))?;
         let n = stream.write(&remaining[..remaining.len().min(64 * 1024)])?;
         if n == 0 {
             break;
         }
         remaining = &remaining[n..];
     }
-    Ok(())
+    stream.flush()
 }
 
 #[cfg(test)]
@@ -215,7 +271,7 @@ mod tests {
 
     #[test]
     fn over_a_socket() {
-        let h = Http::bind("127.0.0.1:0", None).unwrap();
+        let h = Http::bind("127.0.0.1:0", None, None, None).unwrap();
         let addr = h.listener.local_addr().unwrap();
         let t = std::thread::spawn(move || {
             let mut s = std::net::TcpStream::connect(addr).unwrap();

@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 vimp-proto = { path = "../proto" }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+webpki-roots = "1"
 
 # The window (`vimp` with no command): the launcher/ page in a WebView2.
 [target.'cfg(windows)'.dependencies]

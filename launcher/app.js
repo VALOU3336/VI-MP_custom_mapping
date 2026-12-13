@@ -364,7 +364,7 @@
       <div class="row"><label for="h-name">Name</label><label class="field ${bad('name')}"><input id="h-name" value="${esc(f.name)}" maxlength="64" spellcheck="false"></label><span></span>
         ${err('name') || '<div class="hint">sv_hostname. What the server list shows.</div>'}</div>
       <div class="row"><label for="h-password">Password</label><label class="field ${bad('password')}"><input id="h-password" type="password" value="${esc(f.password)}" maxlength="64" placeholder="None: anyone can join" spellcheck="false"></label><div class="btn2" id="h-showpw">Show</div>
-        ${err('password') || '<div class="hint">sv_password. Players type it when they connect; the list shows the server as locked.</div>'}</div>
+        ${err('password') || '<div class="hint">Private servers require a TLS certificate and key in Convars (vimp_tls_cert and vimp_tls_key).</div>'}</div>
       <h2>Network</h2>
       <div class="row"><label for="h-port">Port</label><label class="field ${bad('port')}" style="width:140px"><input id="h-port" type="number" min="1" max="65535" value="${esc(f.port)}"></label><span></span>
         ${err('port') || '<div class="hint">UDP for players and the same TCP port for info.json. Default 7788.</div>'}</div>

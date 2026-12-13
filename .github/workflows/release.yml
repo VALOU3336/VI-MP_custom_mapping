@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # ACDevkit/vicehook, branch larp-support; third_party/vicehook-patches is applied on top.
+  # The legacy XInput loader is a separate adapter retained for layers without a mods loader.
   VICEHOOK_REPO: https://github.com/ACDevkit/vicehook
   VICEHOOK_COMMIT: a204bbbc2bf056a11dd3f5813e0d8736288297d9
   CARGO_TERM_COLOR: always
@@ -93,7 +93,7 @@ jobs:
         if: steps.ver.outputs.skip != 'true'
         run: ./tools/fetch-opus.ps1
 
-      - name: Build ViceHook and its loader (with VI:MP's overlay patch)
+      - name: Build the XInput adapter and fetch original ViceHook
         if: steps.ver.outputs.skip != 'true'
         run: |
           $vh = Join-Path $env:RUNNER_TEMP 'vicehook'
@@ -101,16 +101,14 @@ jobs:
           git -C $vh config core.autocrlf false
           git -C $vh fetch -q --depth 1 $env:VICEHOOK_REPO $env:VICEHOOK_COMMIT
           git -C $vh checkout -q FETCH_HEAD
-          Get-ChildItem third_party/vicehook-patches/*.patch | Sort-Object Name | ForEach-Object {
-            git -C $vh apply --whitespace=nowarn $_.FullName
-            if ($LASTEXITCODE) { throw "patch $($_.Name) does not apply" }
-          }
           cmake -S $vh -B "$vh/build" -A x64
           if ($LASTEXITCODE) { throw 'ViceHook configure failed' }
           # ViceHookLoader is xinput1_4.dll: it loads ViceHook for a game layer with no mods loader of its own
           # (VIctory forks such as Raptor, an older larp); vimp.exe puts it beside that layer's program.
-          cmake --build "$vh/build" --config Release --target ViceHook ViceHookLoader
+          cmake --build "$vh/build" --config Release --target ViceHookLoader
           if ($LASTEXITCODE) { throw 'ViceHook build failed' }
+          ./tools/fetch-vicehook-original.ps1 -Dest (Join-Path $PWD 'build\vicehook-original')
+          if ($LASTEXITCODE) { throw 'Official ViceHook download failed' }
           "VICEHOOK_DIR=$vh" >> $env:GITHUB_ENV
 
       - name: Build Rust (vimp.exe, vimp-server, vimp-bot)
@@ -127,7 +125,7 @@ jobs:
       - name: Build vimp.asi
         if: steps.ver.outputs.skip != 'true'
         run: |
-          cmake -S client -B build/client -A x64 "-DVICEHOOK_DIR=$env:VICEHOOK_DIR"
+          cmake -S client -B build/client -A x64 "-DVICEHOOK_DIR=$PWD/build/vicehook-original"
           if ($LASTEXITCODE) { throw 'vimp.asi configure failed' }
           cmake --build build/client --config Release --target vimp
           if ($LASTEXITCODE) { throw 'vimp.asi build failed' }
@@ -144,7 +142,7 @@ jobs:
           $files = @(
             'target/release/vimp.exe', 'target/release/vimp-server.exe', 'target/release/vimp-bot.exe',
             'build/client/Release/vimp.asi',
-            "$env:VICEHOOK_DIR/build/Release/ViceHook.dll", "$env:VICEHOOK_DIR/build/Release/xinput1_4.dll"
+            "$env:VICEHOOK_DIR/build/Release/xinput1_4.dll"
           )
           $files | ForEach-Object { if (-not (Test-Path $_)) { throw "missing: $_" } }
           throw 'WINDOWS_SIGNING is "true" but no signing provider is set up in .github/workflows/release.yml yet'

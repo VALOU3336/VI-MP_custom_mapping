@@ -954,43 +954,64 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         Ok(g) => g,
         Err(e) => return fail(e),
     };
-    let (mut probe, mut mapping) = (None, None);
+    let (mut probe, mut mapping, mut ticket) = (None, None, None);
     if !dry {
         progress(8, "Connecting", "Checking the server and its mapping requirements");
+        let password = vimp.iter().rev().find(|(k, _)| k == "VIMP_PASSWORD").map(|(_, p)| p.clone())
+            .or_else(|| std::env::var("VIMP_PASSWORD").ok())
+            .or_else(|| Ini::load(&rt.mods.join("vimp.ini")).get("vimp", "password")).unwrap_or_default();
+        let password = password.as_str();
         if let Some(addr) = resolve(&server) {
             probe = ask(&[addr], Duration::from_millis(800)).remove(&addr);
-            if let Some(revision) = probe.as_ref().and_then(|(info, _)| info.mapping) {
-                if no_install && !prepare_mapping {
-                    return fail("--no-install cannot load the private mods folder for a mapped server");
+            if let Some((info, _)) = &probe {
+                if (info.locked || !password.is_empty()) && !prepare_mapping {
+                    if no_install || !ctx.asi().is_some_and(|asi| runtime::file_has(&asi, "VIMP_JOIN_TICKET")) {
+                        return fail("password-protected joins require installation of the updated vimp.asi");
+                    }
                 }
-                let password = vimp.iter().rev().find(|(k, _)| k == "VIMP_PASSWORD").map(|(_, p)| p.clone())
-                    .or_else(|| std::env::var("VIMP_PASSWORD").ok())
-                    .or_else(|| Ini::load(&rt.mods.join("vimp.ini")).get("vimp", "password")).unwrap_or_default();
-                if password.len() > vimp_proto::MAX_PASSWORD {
-                    return fail("server passwords can be at most 64 bytes");
+                if info.locked && (password.is_empty() || password.len() > vimp_proto::MAX_PASSWORD) {
+                    return fail("this server requires a password of up to 64 bytes");
                 }
-                let prepared = match mapping::prepare(ctx, &rt, &game, addr, revision, &password, progress) {
-                    Ok(prepared) => prepared,
+                let http = match mapping::JoinHttp::new(ctx, addr, &server, info.locked.then_some(password)) {
+                    Ok(http) => http,
                     Err(e) => return fail(e),
                 };
-                if prepare_mapping {
-                    println!("mapping {} ready at {}", vimp_proto::mapping::hex(&revision), prepared.placements.display());
-                    return ExitCode::SUCCESS;
+                if let Some(revision) = info.mapping {
+                    if no_install && !prepare_mapping {
+                        return fail("--no-install cannot load the private mods folder for a mapped server");
+                    }
+                    let prepared = match mapping::prepare(ctx, &rt, &game, &http, revision, progress) {
+                        Ok(prepared) => prepared,
+                        Err(e) => return fail(e),
+                    };
+                    if prepare_mapping {
+                        println!("mapping {} ready at {}", vimp_proto::mapping::hex(&revision), prepared.placements.display());
+                        return ExitCode::SUCCESS;
+                    }
+                    if !ctx.asi().is_some_and(|asi| runtime::file_has(&asi, "VIMP_MAPPING_REVISION")) {
+                        return fail("server mappings need the updated vimp.asi. Build or install it alongside this launcher");
+                    }
+                    rt = prepared.runtime.clone();
+                    game = prepared.game.clone();
+                    mapping = Some(prepared);
                 }
-                if !ctx.asi().is_some_and(|asi| runtime::file_has(&asi, "VIMP_MAPPING_REVISION")) {
-                    return fail("server mappings need the updated vimp.asi. Build or install it alongside this launcher");
+                if info.locked && !prepare_mapping {
+                    progress(75, "Authenticating", "Requesting an HTTPS join ticket");
+                    match http.ticket() {
+                        Ok(value) => ticket = Some(value),
+                        Err(e) => return fail(e),
+                    }
                 }
-                if !password.is_empty() {
-                    vimp.push(("VIMP_PASSWORD".into(), password));
+                if mapping.is_some() || ticket.is_some() {
+                    server = addr.to_string();
                 }
-                rt = prepared.runtime.clone();
-                game = prepared.game.clone();
-                server = addr.to_string();
-                mapping = Some(prepared);
             }
         }
         if prepare_mapping {
             return fail(if probe.is_some() { "this server does not publish a mapping" } else { "the server did not answer the mapping check" });
+        }
+        if probe.is_none() && !password.is_empty() {
+            return fail("the server did not answer. Check its address and try again");
         }
     }
     let log = log_override.unwrap_or_else(|| {
@@ -1103,8 +1124,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     for (k, v) in vimp {
         env.insert(k, v);
     }
-    if let Some(mapping) = &mapping {
+    env.retain(|key, _| !key.eq_ignore_ascii_case("VIMP_PASSWORD") && !key.eq_ignore_ascii_case("VIMP_JOIN_TICKET"));
+    env.insert("VIMP_PASSWORD".into(), String::new());
+    if ticket.is_some() || mapping.is_some() {
+        env.retain(|key, _| !key.eq_ignore_ascii_case("VIMP_SERVER"));
         env.insert("VIMP_SERVER".into(), server.clone());
+    }
+    env.insert("VIMP_JOIN_TICKET".into(), ticket.unwrap_or_default());
+    if let Some(mapping) = &mapping {
         env.insert("VIMP_MAPPING_REVISION".into(), vimp_proto::mapping::hex(&mapping.revision));
         env.insert("MAPPER_PLACEMENTS".into(), mapping.placements.display().to_string());
         env.insert("LARP_LEVELS_RPF_OVERRIDE".into(), String::new());
@@ -1124,7 +1151,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     );
     if dry {
         for (k, v) in &env {
-            println!("  {k}={}", if k == "VIMP_PASSWORD" && !v.is_empty() { "***" } else { v });
+            println!("  {k}={}", if matches!(k.as_str(), "VIMP_PASSWORD" | "VIMP_JOIN_TICKET") && !v.is_empty() { "***" } else { v });
         }
         println!("{} {args} > {}", quote(&larp_exe.display().to_string()), quote(&log.display().to_string()));
         return ExitCode::SUCCESS;

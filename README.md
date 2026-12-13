@@ -36,22 +36,19 @@ the mod's own interface.
 - A game layer running GTA VI 1.0.2.1: larp (larpcity/larp) or a fork of it (larp-amd, GIMZZY's...), VIctory or a
   fork of it (Raptor...), or Darner. `vimp.exe` finds which one is in the folder you give it; see
   [docs/RUNTIMES.md](docs/RUNTIMES.md). larp is the one VI:MP is tested on.
-- ViceHook from the `larp-support` branch of https://github.com/ACDevkit/vicehook (MIT), built with CMake + MSVC.
+- Original [ViceHook 0.6.0](https://github.com/0x000NULL/vicehook/releases/tag/v0.6.0) (MIT), fetched with `tools/fetch-vicehook-original.ps1`. Build VI:MP with CMake and MSVC.
 - Rust (cargo) and Visual Studio 2022 Build Tools with CMake.
 
 ## Build and install
 
 ```
-tools\build.cmd C:\vicehook
-tools\install.cmd C:\larp C:\vicehook
+tools\build.cmd
+tools\install.cmd C:\larp
 ```
 
-`tools\fetch-vicehook.ps1` gets ViceHook the way a release does (the commit `release.yml` pins, with
-`third_party\vicehook-patches` applied) and builds it in `vicehook` beside this repo (or `-Dest <folder>`);
-`tools\fetch-opus.ps1` gets libopus for the voice chat. Then pass that folder to `build.cmd` and `install.cmd`.
+Fetch libopus with `tools\fetch-opus.ps1` before building. `tools\build.cmd` obtains the original ViceHook 0.6.0 SDK in build\vicehook-original. The separate `tools\fetch-vicehook.ps1` builds the XInput adapter used on layers that lack their own mods loader.
 
-`install.cmd` copies `ViceHook.dll`, `vimp.asi` and `vimp.ini` into `<larp>\mods\`. To take VI:MP out, delete
-those three files.
+`tools\install.cmd` installs ViceHook.dll and vimp.asi and creates vimp.ini on the first install. A file it replaces is saved under `mods\VI-MP-backups`. Existing vimp.ini settings are preserved.
 
 `vimp.exe` does this by itself: when its window opens, and again before Connect, it puts `ViceHook.dll` and
 `vimp.asi` (the ones beside it) into `<larp>\mods\` if they are missing or another version. If it cannot (the files
@@ -88,7 +85,7 @@ server here; the spawn point is where freeroam players start.
 
 ## Updates
 
-A release of VI:MP updates itself from this repo's [GitHub releases](https://github.com/bcortezf/VI-MP/releases).
+A release of VI:MP updates itself from this repo's [GitHub releases](https://github.com/VALOU3336/VI-MP_custom_mapping/releases).
 When the window opens it asks for the latest release; if it is newer, it downloads its `*-windows-x64.zip`
 (checking its SHA-256 against GitHub's digest and the release's `SHA256SUMS.txt`), puts the new files beside `vimp.exe` and restarts. Your `config.ini`, the
 client's `vimp.ini` and the files already in the `server` folder (`server.cfg`, resources) are never

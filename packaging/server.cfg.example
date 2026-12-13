@@ -20,6 +20,9 @@
 #set sv_maxclients 32
 # Players must type this to join; the list shows the server as locked. Default: none.
 #set sv_password ""
+# Password-protected servers require HTTPS on the same TCP port. Paths are relative to server.cfg.
+#set vimp_tls_cert "certs/fullchain.pem"
+#set vimp_tls_key "certs/privkey.pem"
 
 # Public list. OFF by default: a private server must not show up in the Public tab by accident.
 # 1 sends a heartbeat to the masterlist so the server appears in everyone's Public tab.

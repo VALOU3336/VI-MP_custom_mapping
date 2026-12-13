@@ -16,7 +16,7 @@ What is in this zip
 -------------------
   vimp.exe          the VI:MP window and command line (installs the client, hosts, starts the game connected)
   vimp.asi          the VI:MP client, a ViceHook plugin loaded by the game
-  ViceHook.dll      ViceHook (MIT, https://github.com/ACDevkit/vicehook, branch larp-support), needed by vimp.asi
+  ViceHook.dll      Original ViceHook 0.6.0 (MIT, https://github.com/0x000NULL/vicehook), needed by vimp.asi
   loader\           ViceHook's loader (xinput1_4.dll), only for game layers that load no mods by themselves,
                     such as VIctory forks (Raptor); vimp.exe puts it beside that layer's program
   vimp.ini.example  client settings; copied to larp\mods\vimp.ini on the first install
@@ -109,5 +109,5 @@ Allow vimp-server.exe in the Windows firewall (Windows asks once). Players outsi
 UDP 7788 and TCP 7788 forwarded on your router, or a VPN such as Tailscale/ZeroTier/Radmin VPN with its IP.
 
 VI:MP is free software under the GNU General Public License, version 3 or later (see LICENSE).
-Source code and more: https://github.com/bcortezf/VI-MP
+Source code and more: https://github.com/VALOU3336/VI-MP_custom_mapping
 Not affiliated with Rockstar Games or Take-Two Interactive.

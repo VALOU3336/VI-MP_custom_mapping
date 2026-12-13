@@ -7,6 +7,7 @@
 //! nodes that change and the events that happen. It simulates nothing.
 
 pub mod ace;
+pub mod auth;
 pub mod admin;
 pub mod bans;
 pub mod combat;
@@ -106,7 +107,7 @@ pub struct Config {
     pub name: String,
     /// Where freeroam players start (x, y, z, heading); None: where their game puts them.
     pub spawn: Option<[f32; 4]>,
-    /// sv_password: players must send it in their HELLO to join. None or empty: anyone joins.
+    /// sv_password: the launcher uses it over TLS to request a join ticket. None or empty: anyone joins.
     pub password: Option<String>,
     /// The publication required at admission, when a server mapping is configured.
     pub mapping: Option<vimp_proto::mapping::Revision>,
@@ -403,6 +404,7 @@ fn owner_reason(r: u8) -> &'static str {
 
 pub struct Core {
     pub cfg: Config,
+    join_auth: Option<std::sync::Arc<auth::JoinAuth>>,
     players: BTreeMap<u16, Player>,
     by_addr: HashMap<SocketAddr, u16>,
     entities: BTreeMap<u16, Entity>,
@@ -484,10 +486,15 @@ pub fn file_safe(name: &str) -> String {
 }
 
 impl Core {
+    pub fn set_join_auth(&mut self, auth: Option<std::sync::Arc<auth::JoinAuth>>) {
+        self.join_auth = auth;
+    }
+
     pub fn new(cfg: Config) -> Core {
         let cfg_pvp = cfg.pvp;
         Core {
             cfg,
+            join_auth: None,
             players: BTreeMap::new(),
             by_addr: HashMap::new(),
             entities: BTreeMap::new(),
@@ -886,6 +893,16 @@ impl Core {
         let Some(m) = Msg::decode(b) else { return };
         let key = Msg::hello_key(b);
         let id = self.by_addr.get(&from).copied();
+        if matches!(m, Msg::Hello { .. }) && self.cfg.locked() {
+            let session = Msg::hello_session(b);
+            let known = session.is_some() && id.is_some_and(|id| self.players[&id].session == session);
+            if !known && !(session.is_some() && self.join_auth.as_ref().is_some_and(|auth| {
+                auth.claim(Msg::hello_password(b).as_deref(), from, std::time::Instant::now())
+            })) {
+                self.send(from, &Msg::Refuse { reason: "Join ticket missing or expired. Reconnect in the VI:MP launcher.".into() });
+                return;
+            }
+        }
         if let Some(p) = id.and_then(|id| self.players.get_mut(&id)) {
             p.last_seen = now;
         }
@@ -918,14 +935,6 @@ impl Core {
         }
         match (m, id) {
             (Msg::Hello { name, .. }, None) => {
-                // An empty one is none: a client that sends its session number sends a password field always.
-                let pw = Msg::hello_password(b).filter(|p| !p.is_empty());
-                if self.cfg.locked() && pw.as_deref() != self.cfg.password.as_deref() {
-                    let why = if pw.is_some() { "wrong password" } else { "this server needs a password" };
-                    self.log.push(format!("refused {from} ({name}): {why}"));
-                    self.send(from, &Msg::Refuse { reason: why.into() });
-                    return;
-                }
                 self.join(from, name, key, Msg::hello_session(b), replaced, now)
             }
             // A late HELLO of an earlier start (one this session replaced): not ours to answer.

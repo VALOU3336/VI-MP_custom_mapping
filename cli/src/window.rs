@@ -39,7 +39,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LINKS: [(&str, &str); 3] = [
     ("discord", "https://discord.gg/PAAVfqVw6M"),
     ("fluxer", "https://fluxer.gg/d1mOVKb1"),
-    ("github", "https://github.com/bcortezf/VI-MP"),
+    ("github", "https://github.com/VALOU3336/VI-MP_custom_mapping"),
 ];
 
 fn link_url(name: &str) -> Option<&'static str> {
@@ -1701,7 +1701,7 @@ impl Host {
             me.join_progress("Connecting", &format!("Checking {label}…"), 0.06, &log);
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
                 .args(["play", &addr, "--name", &name, "--join-progress"])
-                .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
+                .env("VIMP_PASSWORD", password.unwrap_or_default())
                 .args(PLAY_OPTIONS.iter().filter_map(|(k, f)| ctx.get(k).map(|v| [f.to_string(), v])).flatten())
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -2288,7 +2288,7 @@ mod tests {
     fn only_listed_links_open() {
         assert_eq!(link_url("discord"), Some("https://discord.gg/PAAVfqVw6M"));
         assert_eq!(link_url("fluxer"), Some("https://fluxer.gg/d1mOVKb1"));
-        assert_eq!(link_url("github"), Some("https://github.com/bcortezf/VI-MP"));
+        assert_eq!(link_url("github"), Some("https://github.com/VALOU3336/VI-MP_custom_mapping"));
         assert_eq!(link_url("https://example.com"), None);
         assert_eq!(link_url(""), None);
         assert!(LINKS.iter().all(|(_, url)| url.starts_with("https://")));

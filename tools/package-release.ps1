@@ -1,8 +1,7 @@
 # Builds the release folder and zip from built binaries:
 #   tools\package-release.ps1 -Version 0.2.5 -ViceHook C:\vicehook [-Out dist] [-RustBin target\release]
-# Expects target\release\{vimp,vimp-server,vimp-bot}.exe, build\client\Release\vimp.asi, a ViceHook build
-# with the overlay patch (third_party\vicehook-patches) in <ViceHook>\build\Release\ViceHook.dll, its loader
-# (target ViceHookLoader) in <ViceHook>\build\Release\xinput1_4.dll, and libopus in third_party\opus.
+# Expects the VI:MP executables, vimp.asi, the original ViceHook SDK in build\vicehook-original,
+# the compatible XInput adapter under <ViceHook>\build\Release, and libopus.
 # Writes <Out>\VI-MP-v<Version>-windows-x64\ and its .zip, and prints the
 # SHA-256 of the zip and of every file in it (also saved as <Out>\SHA256SUMS.txt).
 # The auto-updater (cli/src/update.rs) needs exactly this: one *-windows-x64.zip with vimp.exe inside one folder.
@@ -34,7 +33,12 @@ Copy-Need "$RustBin\vimp-server.exe" $dir
 Copy-Need "$root\packaging\server.cfg.example" $dir
 Copy-Need "$RustBin\vimp-bot.exe" $dir
 Copy-Need "$root\build\client\Release\vimp.asi" $dir
-Copy-Need "$ViceHook\build\Release\ViceHook.dll" $dir
+$original = Join-Path $root 'build\vicehook-original'
+$originalDll = Join-Path $original 'bin\ViceHook.dll'
+if ((Get-FileHash -LiteralPath $originalDll).Hash -ne 'D571AABB9C8A4484B10B4F12C00E023DBA1FB975E47DBE9B6AC34BFC93E2C284') {
+  throw 'Expected the original ViceHook 0.6.0 (tools\fetch-vicehook-original.ps1)'
+}
+Copy-Need $originalDll $dir
 # ViceHook's loader, in its own folder: an xinput1_4.dll beside vimp.exe would be loaded by anything started from
 # there. vimp.exe copies it beside the program of a layer that loads no mods by itself (docs/RUNTIMES.md).
 Copy-Need "$ViceHook\build\Release\xinput1_4.dll" "$dir\loader"
@@ -52,8 +56,8 @@ Write-Crlf "$root\LICENSE" "$dir\LICENSE"
 Write-Crlf "$root\THIRD_PARTY.md" "$dir\THIRD_PARTY.md"
 
 # Licences of what is inside
-Write-Crlf "$ViceHook\LICENSE" "$dir\licenses\LICENSE-ViceHook.txt"
-Write-Crlf "$ViceHook\NOTICE.md" "$dir\licenses\NOTICE-ViceHook.md"
+Write-Crlf "$original\LICENSE" "$dir\licenses\LICENSE-ViceHook.txt"
+Write-Crlf "$original\NOTICE.md" "$dir\licenses\NOTICE-ViceHook.md"
 $minhook = Get-ChildItem "$ViceHook\build\_deps" -Recurse -Filter LICENSE.txt -ErrorAction SilentlyContinue |
   Where-Object { $_.FullName -match 'minhook' } | Select-Object -First 1
 if (-not $minhook) { throw "MinHook's LICENSE.txt not found under $ViceHook\build\_deps" }

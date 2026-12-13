@@ -5,6 +5,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use std::sync::Arc;
+
+use rustls::{pki_types::{pem::PemObject, CertificateDer, ServerName}, ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use vimp_proto::mapping::{self, Dependency, Manifest, Overlay, Revision, FACADES, MAP_LOADER, PLACEMENTS, VICE_HOOK};
 
 const MAX_DEPENDENCY: usize = 32 << 20;
@@ -21,15 +24,14 @@ pub struct Prepared {
 }
 
 struct Downloads<'a> {
-    server: SocketAddr,
+    http: &'a JoinHttp,
     prefix: String,
-    password: &'a str,
 }
 
 impl Downloads<'_> {
     fn file(&self, name: &str, size: usize, progress: impl FnMut(usize, usize)) -> Result<Vec<u8>, String> {
         let endpoint = format!("{}{name}", self.prefix);
-        get(self.server, &endpoint, self.password, size, Some(size), progress)
+        self.http.get("GET", &endpoint, size, Some(size), progress)
     }
 }
 
@@ -37,16 +39,14 @@ pub fn prepare(
     ctx: &Ctx,
     rt: &runtime::Runtime,
     game: &Path,
-    server: SocketAddr,
+    http: &JoinHttp,
     revision: Revision,
-    password: &str,
     mut progress: impl FnMut(u8, &str, &str),
 ) -> Result<Prepared, String> {
     progress(15, "Checking mapping", "Receiving the server's mapping manifest");
-    let bytes = get(
-        server,
+    let bytes = http.get(
+        "GET",
         "/vimp/mapping/manifest.json",
-        password,
         mapping::MAX_MANIFEST,
         None,
         |_, _| {},
@@ -94,11 +94,7 @@ pub fn prepare(
     .map_err(|e| format!("cannot locate the VI:MP config directory: {e}"))?
     .join("mapping-cache");
     let revision_hex = mapping::hex(&revision);
-    let downloads = Downloads {
-        server,
-        prefix: format!("{}{revision_hex}/", mapping::HTTP_ROOT),
-        password,
-    };
+    let downloads = Downloads { http, prefix: format!("{}{revision_hex}/", mapping::HTTP_ROOT) };
     let dir = cache.join(revision_hex);
     let mods = dir.join("mods");
     // Test existing ancestors as well, so a linked cache cannot point back to the original game.
@@ -333,25 +329,68 @@ fn download_dependency(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn get(
+pub struct JoinHttp {
     addr: SocketAddr,
-    endpoint: &str,
-    password: &str,
-    limit: usize,
-    expected: Option<usize>,
-    mut progress: impl FnMut(usize, usize),
-) -> Result<Vec<u8>, String> {
+    tls: Option<(Arc<ClientConfig>, ServerName<'static>, String)>,
+}
+
+trait HttpIo: Read + Write {}
+impl<T: Read + Write> HttpIo for T {}
+
+impl JoinHttp {
+    pub fn new(ctx: &Ctx, addr: SocketAddr, address: &str, password: Option<&str>) -> Result<Self, String> {
+        let tls = if let Some(password) = password {
+            let hostname = address.rsplit_once(':').map_or(address, |(host, _)| host);
+            let name = ServerName::try_from(hostname.to_string()).map_err(|e| format!("invalid TLS server name: {e}"))?;
+            let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            if let Some(file) = ctx.get("tls_ca") {
+                let certificates = CertificateDer::pem_file_iter(&file).map_err(|e| format!("TLS CA {file}: {e}"))?;
+                for certificate in certificates {
+                    roots.add(certificate.map_err(|e| format!("TLS CA {file}: {e}"))?)
+                        .map_err(|e| format!("TLS CA {file}: {e}"))?;
+                }
+            }
+            let config = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+            Some((Arc::new(config), name, mapping::password_header(password)))
+        } else {
+            None
+        };
+        Ok(Self { addr, tls })
+    }
+
+    pub fn ticket(&self) -> Result<String, String> {
+        let bytes = self.get("POST", vimp_proto::JOIN_TICKET_PATH, 64, Some(64), |_, _| {})?;
+        let ticket = std::str::from_utf8(&bytes).map_err(|_| "invalid server join ticket")?;
+        if mapping::parse_digest(ticket).is_none() {
+            return Err("invalid server join ticket".into());
+        }
+        Ok(ticket.into())
+    }
+
+    fn get(
+        &self, method: &str, endpoint: &str, limit: usize, expected: Option<usize>,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<Vec<u8>, String> {
+    let addr = self.addr;
     let mut fetch = || -> std::io::Result<Vec<u8>> {
         let timeout = Duration::from_secs(5);
-        let mut socket = TcpStream::connect_timeout(&addr, timeout)?;
+        let socket = TcpStream::connect_timeout(&addr, timeout)?;
         socket.set_read_timeout(Some(timeout))?;
         socket.set_write_timeout(Some(timeout))?;
-        write!(socket, "GET {endpoint} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n")?;
-        if !password.is_empty() {
-            write!(socket, "X-Vimp-Password: {}\r\n", mapping::password_header(password))?;
+        let control = socket.try_clone()?;
+        let mut stream: Box<dyn HttpIo> = if let Some((config, name, _)) = &self.tls {
+            let conn = ClientConnection::new(config.clone(), name.clone()).map_err(std::io::Error::other)?;
+            Box::new(StreamOwned::new(conn, socket))
+        } else {
+            Box::new(socket)
+        };
+        write!(stream, "{method} {endpoint} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: 0\r\n")?;
+        if let Some((_, _, password)) = &self.tls {
+            write!(stream, "X-Vimp-Password: {password}\r\n")?;
         }
-        socket.write_all(b"\r\n")?;
-        let mut reader = BufReader::new(socket);
+        stream.write_all(b"\r\n")?;
+        stream.flush()?;
+        let mut reader = BufReader::new(stream);
         let mut header = Vec::new();
         let header_deadline = Instant::now() + timeout;
         loop {
@@ -360,7 +399,7 @@ fn get(
                 return Err(std::io::Error::other("mapping HTTP header timed out"));
             }
             if reader.buffer().is_empty() {
-                reader.get_mut().set_read_timeout(Some(time))?;
+                control.set_read_timeout(Some(time))?;
             }
             let mut byte = [0];
             reader.read_exact(&mut byte)?;
@@ -376,7 +415,7 @@ fn get(
         let mut lines = header.lines();
         match lines.next().and_then(|line| line.split_ascii_whitespace().nth(1)) {
             Some("200") => {}
-            Some("403") => return Err(std::io::Error::other("the mapping requires the correct server password")),
+            Some("403") => return Err(std::io::Error::other("the server requires HTTPS and the correct password")),
             Some("404") => return Err(std::io::Error::other("mapping revision is unavailable. Connect again")),
             _ => return Err(std::io::Error::other("invalid mapping HTTP status")),
         }
@@ -395,7 +434,7 @@ fn get(
             if time.is_zero() {
                 return Err(std::io::Error::other("mapping download timed out"));
             }
-            reader.get_mut().set_read_timeout(Some(time.min(timeout)))?;
+            control.set_read_timeout(Some(time.min(timeout)))?;
             let len = (size - bytes.len()).min(buffer.len());
             let got = reader.read(&mut buffer[..len])?;
             if got == 0 {
@@ -409,7 +448,9 @@ fn get(
         }
         Ok(bytes)
     };
-    fetch().map_err(|e| format!("cannot fetch {endpoint} from {addr}: {e}"))
+    let transport = if self.tls.is_some() { "HTTPS" } else { "HTTP" };
+    fetch().map_err(|e| format!("cannot fetch {endpoint} from {addr} over {transport}: {e}"))
+    }
 }
 
 fn pe_timestamp(path: &Path) -> std::io::Result<u32> {

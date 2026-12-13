@@ -41,11 +41,15 @@ else()
 endif()
 configure_file(version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc" @ONLY)
 
-set(VICEHOOK_DIR "" CACHE PATH "ViceHook source folder (with sdk/inc and build/Release/ViceHook.lib)")
+set(VICEHOOK_DIR "" CACHE PATH "Official ViceHook SDK folder (with sdk/inc and sdk/lib/ViceHook.lib)")
 if(NOT EXISTS "${VICEHOOK_DIR}/sdk/inc/main.h")
-  message(FATAL_ERROR "set -DVICEHOOK_DIR to the ViceHook source folder")
+  message(FATAL_ERROR "set -DVICEHOOK_DIR to the official ViceHook SDK folder")
 endif()
-find_library(VICEHOOK_LIB ViceHook PATHS "${VICEHOOK_DIR}/build/Release" "${VICEHOOK_DIR}/build" NO_DEFAULT_PATH REQUIRED)
+if(EXISTS "${VICEHOOK_DIR}/sdk/lib/ViceHook.lib")
+  set(VICEHOOK_LIB "${VICEHOOK_DIR}/sdk/lib/ViceHook.lib")
+else()
+  find_library(VICEHOOK_LIB ViceHook PATHS "${VICEHOOK_DIR}/build/Release" "${VICEHOOK_DIR}/build" NO_DEFAULT_PATH REQUIRED)
+endif()
 
 # The resources' client scripts run on CfxLua (MIT): Lua 5.4 with FiveM's syntax and vectors, the
 # `luaglm-548` branch of citizenfx/lua, built with FiveM's options (as third_party/mlua-sys/build does

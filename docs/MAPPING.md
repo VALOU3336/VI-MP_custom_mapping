@@ -24,7 +24,20 @@ set vimp_mapping_loader_file "kit/MapLoader.asi"
 set vimp_mapping_vicehook_file "kit/ViceHook.dll"
 ```
 
-`vimp_mapping_runtime_sha256` est nécessaire si le dossier contient `mapping.rpfmod`. Les deux réglages `_file` activent le téléchargement de MapLoader et ViceHook quand leurs empreintes sont reconnues par VI:MP. Ils désignent des fichiers sur la machine qui héberge le serveur. Un changement de publication demande un redémarrage du serveur et une nouvelle connexion des clients. Pour un serveur accessible à distance, ouvrir **TCP et UDP** sur le port VI:MP. Si le serveur utilise `sv_password`, le lanceur utilise aussi ce mot de passe pour accéder aux fichiers. Le transport direct de VI:MP utilise UDP et HTTP sans chiffrement.
+`vimp_mapping_runtime_sha256` est nécessaire si le dossier contient `mapping.rpfmod`. Les deux réglages `_file` activent le téléchargement de MapLoader et ViceHook quand leurs empreintes sont reconnues par VI:MP. Ils désignent des fichiers sur la machine qui héberge le serveur. Un changement de publication demande un redémarrage du serveur et une nouvelle connexion des clients. Pour un serveur accessible à distance, ouvrir **TCP et UDP** sur le port VI:MP. Pour un serveur utilisant `sv_password`, configurer HTTPS sur le même port TCP.
+
+## Configurer un serveur privé
+
+Ajouter ces réglages dans `server.cfg` ou dans **Host Server → Convars**. Les chemins relatifs partent du dossier de `server.cfg`.
+
+```cfg
+set vimp_tls_cert "certs/fullchain.pem"
+set vimp_tls_key "certs/privkey.pem"
+```
+
+Utiliser un certificat qui couvre le nom DNS communiqué aux joueurs. Ils doivent rejoindre via ce nom pour que le lanceur puisse vérifier le certificat. Pour une autorité de certification privée, chaque joueur peut désigner son certificat public avec la commande `vimp config tls_ca CHEMIN_CA.pem`. La clé privée reste sur le serveur. Pour un essai depuis ce PC via 127.0.0.1, le certificat doit aussi couvrir cette adresse.
+
+Les téléchargements d’un serveur privé se font par HTTPS. Le lanceur échange ensuite le mot de passe contre un ticket temporaire lié à l’adresse du joueur. Le jeu présente le ticket en UDP. Si le ticket expire avant l’admission ou si une nouvelle connexion est nécessaire plus tard, relancer depuis VI:MP.
 
 ## Configurer un joueur
 

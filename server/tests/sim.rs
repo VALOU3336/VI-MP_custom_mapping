@@ -176,8 +176,10 @@ fn mapped_server_requires_the_revision_advertised_before_launch() {
 }
 
 #[test]
-fn a_password_server_lets_in_only_who_knows_it() {
+fn a_password_server_requires_a_ticket_from_authentication() {
     let mut core = Core::new(Config { password: Some("hunter2".into()), ..Config::default() });
+    let auth = std::sync::Arc::new(vimp_server::auth::JoinAuth::new("hunter2"));
+    core.set_join_auth(Some(auth.clone()));
     let refused = |core: &mut Core, b: &[u8], from: usize| {
         core.on_datagram(addr(from), b, 0);
         match core.take_out().first().and_then(|o| Msg::decode(&o.1)) {
@@ -186,14 +188,17 @@ fn a_password_server_lets_in_only_who_knows_it() {
         }
     };
     let plain = Msg::Hello { version: vimp_proto::VERSION, name: "Ana".into() }.encode();
-    assert!(refused(&mut core, &plain, 1).contains("needs a password"));
-    assert!(refused(&mut core, &Msg::hello_with_password("Ana", "", "nope"), 1).contains("wrong password"));
+    assert!(refused(&mut core, &plain, 1).contains("Join ticket"));
+    let raw = Msg::hello_with_session("Ana", "", "hunter2", 7);
+    assert!(refused(&mut core, &raw, 1).contains("Join ticket"));
     assert!(core.player_names().is_empty());
     // The server list sees the lock.
     core.on_datagram(addr(2), &vimp_proto::info_request(1), 0);
     let info = vimp_proto::ServerInfo::decode(&core.take_out()[0].1).unwrap();
     assert!(info.locked);
-    core.on_datagram(addr(1), &Msg::hello_with_password("Ana", "0123456789abcdef0123", "hunter2"), 0);
+    let ticket = auth.issue(addr(1).ip(), std::time::Instant::now()).unwrap();
+    let hello = Msg::hello_with_session("Ana", "0123456789abcdef0123", &ticket, 7);
+    core.on_datagram(addr(1), &hello, 0);
     assert!(matches!(Msg::decode(&core.take_out()[0].1), Some(Msg::Welcome { .. })));
     assert_eq!(core.player_names().len(), 1);
 }

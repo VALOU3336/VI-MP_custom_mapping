@@ -667,6 +667,26 @@ fn dir_size(d: &std::path::Path) -> u64 {
 
 fn main() {
     let (bind, mut cfg, opts) = config();
+    let setting = |name| opts.cfg.as_ref().and_then(|file| file.var(name)).filter(|value| !value.trim().is_empty());
+    let tls = match (setting("vimp_tls_cert"), setting("vimp_tls_key")) {
+        (Some(cert), Some(key)) => {
+            let base = opts.cfg_path.as_deref().and_then(|p| std::path::Path::new(p).parent()).unwrap_or_else(|| std::path::Path::new("."));
+            match vimp_server::http::tls_config(&base.join(cert), &base.join(key)) {
+                Ok(tls) => Some(tls),
+                Err(e) => {
+                    log(&format!("TLS: {e}"));
+                    std::process::exit(1)
+                }
+            }
+        }
+        (None, None) if cfg.password.as_deref().is_none_or(str::is_empty) => None,
+        _ => {
+            log("TLS: set vimp_tls_cert and vimp_tls_key in server.cfg for password-protected joins");
+            std::process::exit(1)
+        }
+    };
+    let join_auth = cfg.password.as_deref().filter(|password| !password.is_empty())
+        .map(|password| std::sync::Arc::new(vimp_server::auth::JoinAuth::new(password)));
     let mapping = opts.cfg.as_ref().zip(opts.cfg_path.as_deref()).and_then(|(file, path)| {
         match vimp_server::mapping::Publication::load(file, std::path::Path::new(path), cfg.password.as_deref()) {
             Ok(publication) => publication.map(std::sync::Arc::new),
@@ -734,6 +754,7 @@ fn main() {
         w
     });
     let mut core = Core::new(cfg);
+    core.set_join_auth(join_auth.clone());
     core.set_unix_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
     // bans.json beside server.cfg. One that cannot be read stops the server: an empty list written
     // over it would lose every ban.
@@ -751,11 +772,11 @@ fn main() {
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
     // FXServer's info.json, players.json and dynamic.json, on the TCP port of the same number.
-    let mapping_required = mapping.is_some();
-    let http = match vimp_server::http::Http::bind(&bind, mapping) {
+    let http_required = mapping.is_some() || join_auth.is_some();
+    let http = match vimp_server::http::Http::bind(&bind, mapping, tls, join_auth) {
         Ok(h) => Some(h),
-        Err(e) if mapping_required => {
-            log(&format!("mapping: cannot serve downloads on tcp {bind}: {e}"));
+        Err(e) if http_required => {
+            log(&format!("cannot serve mapping downloads or HTTPS joins on tcp {bind}: {e}"));
             std::process::exit(1)
         }
         Err(e) => {

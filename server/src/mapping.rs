@@ -75,6 +75,10 @@ impl Publication {
         }))
     }
 
+    pub fn locked(&self) -> bool {
+        self.password.is_some()
+    }
+
     pub fn respond(&self, path: &str, password: Option<&str>) -> (&'static str, &'static str, &[u8]) {
         if self.password.is_some() && self.password.as_deref() != password {
             return ("403 Forbidden", "text/plain", b"Incorrect server password");

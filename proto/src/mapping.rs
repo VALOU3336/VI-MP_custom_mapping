@@ -57,6 +57,123 @@ pub const VICE_HOOK_NOTICES: &str = include_str!("../../third_party/licenses/Map
 mod tests {
     use super::*;
 
+    fn file(name: &str, data: &[u8]) -> File {
+        File {
+            name: name.into(),
+            format: format_for(name).unwrap().0.into(),
+            size: data.len(),
+            sha256: hex(&sha256(data)),
+        }
+    }
+
+    fn manifest() -> Manifest {
+        Manifest {
+            schema: 1,
+            release: "suburbs-1".into(),
+            game_build: GAME_BUILD.into(),
+            runtime: Runtime {
+                map_loader_sha256: MAP_LOADER.sha256.into(),
+                vice_hook_sha256: VICE_HOOK.sha256.into(),
+                vodka_compact_sha256: None,
+            },
+            files: vec![file(PLACEMENTS, b"MAPLOADER_WORLD 1\n")],
+        }
+    }
+
+    fn manifest_valid(m: &Manifest) -> bool {
+        Manifest::parse(&serde_json::to_vec(m).unwrap()).is_ok()
+    }
+
+    #[test]
+    fn manifest_requires_supported_files_unique_names_and_compatible_runtime_fields() {
+        let mut m = manifest();
+        assert!(manifest_valid(&m));
+        m.schema = 2;
+        assert!(!manifest_valid(&m));
+        m.schema = 1;
+        m.game_build = "other-build".into();
+        assert!(!manifest_valid(&m));
+        m.game_build = GAME_BUILD.into();
+        m.files.push(file(PLACEMENTS, b"MAPLOADER_WORLD 1\n"));
+        assert!(!manifest_valid(&m));
+        m.files.pop();
+        m.files[0].name = "../mapping.rmp".into();
+        assert!(!manifest_valid(&m));
+        m.files[0].name = PLACEMENTS.into();
+        m.files[0].size = MAX_PLACEMENTS + 1;
+        assert!(!manifest_valid(&m));
+        m.files[0] = file(PLACEMENTS, b"MAPLOADER_WORLD 1\n");
+        m.runtime.map_loader_sha256 = "not-a-sha256".into();
+        assert!(!manifest_valid(&m));
+        m.runtime.map_loader_sha256 = MAP_LOADER.sha256.into();
+        m.files.push(file(FACADES, b"RPF9OVL1"));
+        assert!(!manifest_valid(&m));
+        m.runtime.vodka_compact_sha256 = Some("1".repeat(64));
+        assert!(manifest_valid(&m));
+        m.files.remove(0);
+        assert!(!manifest_valid(&m));
+        assert!(Manifest::parse(&vec![b' '; MAX_MANIFEST + 1]).is_err());
+    }
+
+    #[test]
+    fn placements_validate_operations_and_reject_bad_coordinates_and_reused_ids() {
+        let data = b"MAPLOADER_WORLD 1\r\n# testing\r\nA add 123 31 -21 0 90 0 crate\r\nH hide tree 0 0 0 0.3\r\nR move crate 0 0 0 0.4 0 2 2 2 -90 0 crate\r\n";
+        let f = file(PLACEMENTS, data);
+        assert!(f.verify(data).is_ok());
+        let mut changed = data.to_vec();
+        changed[0] = b'X';
+        assert!(f.verify(&changed).unwrap_err().contains("SHA-256"));
+        for row in [
+            "A id 0 0 0 0 0 0 crate",
+            "A id 123 NaN 0 0 0 0 crate",
+            "A id 123 20001 0 0 0 0 crate",
+            "A id 123 0 0 0 0 2 crate",
+            "H id tree 0 0 0 0.19",
+            "R id crate 0 0 0 0.4 0 2 2 2 0 0 tree",
+            "H ../id tree 0 0 0 0.4",
+            "A id 123 0 0 0 0 0 crate\nH id crate 0 0 0 0.4",
+        ] {
+            assert!(verify_placements(format!("MAPLOADER_WORLD 1\n{row}\n").as_bytes()).is_err(), "{row}");
+        }
+        let oversized = (0..8193).map(|id| format!("H h{id} tree 0 0 0 0.3\n")).collect::<String>();
+        assert!(verify_placements(format!("MAPLOADER_WORLD 1\n{oversized}").as_bytes()).is_err());
+    }
+
+    fn overlay_bytes(source: &[u8], offsets: &[usize]) -> Vec<u8> {
+        let mut data = b"RPF9OVL1".to_vec();
+        data.extend((source.len() as u64).to_le_bytes());
+        data.extend((offsets.len() as u32).to_le_bytes());
+        for &offset in offsets {
+            data.extend((offset as u64).to_le_bytes());
+            data.extend(4_u32.to_le_bytes());
+            data.extend(blake3::hash(&source[offset..offset + 4]).as_bytes());
+            data.extend(*b"fake");
+        }
+        data.extend(*blake3::hash(&data).as_bytes());
+        data
+    }
+
+    #[test]
+    fn facade_overlay_checks_its_checksum_ranges_and_the_original_archive() {
+        let mut source = [0; 128];
+        source[..4].copy_from_slice(b"9FPR");
+        let data = overlay_bytes(&source, &[16, 20, 124]);
+        let overlay = Overlay::parse(&data).unwrap();
+        assert!(overlay.verify_source(&mut io::Cursor::new(source)).is_ok());
+        assert!(overlay.verify_source(&mut io::Cursor::new(&source[..127])).is_err());
+        source[20] ^= 1;
+        assert!(overlay.verify_source(&mut io::Cursor::new(source)).is_err());
+
+        let mut damaged = data.clone();
+        damaged[64] ^= 1;
+        assert!(Overlay::parse(&damaged).is_err());
+        assert!(Overlay::parse(&data[..data.len() - 1]).is_err());
+        for offsets in [&[0][..], &[16, 18], &[20, 16], &[]] {
+            assert!(Overlay::parse(&overlay_bytes(&source, offsets)).is_err());
+        }
+    }
+
+
     #[test]
     fn a_mapping_kit_download_requires_the_approved_digest_for_its_role() {
         assert_eq!(MAP_LOADER.approved_size(MAP_LOADER.sha256), Some(370688));
@@ -358,7 +475,7 @@ impl Overlay {
                 .checked_add(u64::from(len))
                 .filter(|end| *end <= source_len)
                 .ok_or_else(invalid)?;
-            remaining = remaining.get(44 + len as usize..).ok_or_else(invalid)?;
+            remaining = remaining.get(44..).and_then(|data| data.get(len as usize..)).ok_or_else(invalid)?;
             blocks.push((offset, len, h[12..44].try_into().unwrap()));
         }
         if !remaining.is_empty() {

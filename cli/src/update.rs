@@ -1,4 +1,4 @@
-//! Updates from the GitHub releases of VI:MP (github.com/bcortezf/VI-MP).
+//! Updates from the GitHub releases of VI:MP (github.com/VALOU3336/VI-MP_custom_mapping).
 //!
 //! vimp.exe asks for the latest release, and when it is newer than itself, downloads its
 //! `*-windows-x64.zip` and puts the files beside vimp.exe. A running vimp.exe (or vimp-server.exe) cannot be
@@ -7,7 +7,7 @@
 //! vimp.ini, and the server folder's files that are already there (server.cfg, resources).
 //!
 //! Std only: Windows' own curl.exe and tar.exe download and unzip (HTTPS only, and only release files of
-//! github.com/bcortezf/VI-MP). Nothing is installed unless its SHA-256 (worked out here, `Sha256`) matches what
+//! github.com/VALOU3336/VI-MP_custom_mapping). Nothing is installed unless its SHA-256 (worked out here, `Sha256`) matches what
 //! the release publishes: GitHub's digest of the asset and the release's SHA256SUMS.txt, which must agree
 //! when both are there; a release with neither is refused. `auto_update` in config.ini: auto (default: install
 //! on opening the window), notify (only say so) or off. See docs/SECURITY.md.
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const REPO: &str = "bcortezf/VI-MP";
+pub const REPO: &str = "VALOU3336/VI-MP_custom_mapping";
 
 /// The version of this vimp.exe. VIMP_FAKE_VERSION pretends another one (to test updates).
 pub fn current() -> String {
@@ -378,7 +378,15 @@ fn is_hex64(h: &str) -> bool {
 
 /// VIMP_UPDATE_URL is set: a test (docs/UPDATES.md), where file:// and other hosts are allowed.
 fn test_mode() -> bool {
-    std::env::var("VIMP_UPDATE_URL").is_ok_and(|u| !u.trim().is_empty())
+    update_url_override().is_some()
+}
+
+fn update_url_override() -> Option<String> {
+    if cfg!(debug_assertions) {
+        std::env::var("VIMP_UPDATE_URL").ok().filter(|u| !u.trim().is_empty())
+    } else {
+        None
+    }
 }
 
 /// Whether a release file may be downloaded from `url`: HTTPS from this repo's releases on github.com (GitHub
@@ -389,7 +397,7 @@ pub fn trusted_url(url: &str, test: bool) -> bool {
         return true;
     }
     let prefix = format!("https://github.com/{REPO}/releases/download/");
-    url.len() > prefix.len() && url[..prefix.len()].eq_ignore_ascii_case(&prefix) && !url.contains("..") && !url.contains('@')
+    url.len() > prefix.len() && url.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(&prefix)) && !url.contains("..") && !url.contains('@')
 }
 
 /// The SHA-256 for `asset` in a SHA256SUMS.txt (`<hex>  <name>`, or `<hex> *<name>`), lowercase.
@@ -429,7 +437,7 @@ pub fn verify(have: &str, want: &str, asset: &str) -> Result<(), String> {
 /// Where to ask: VIMP_UPDATE_URL (another repo, or a file:// to test), else the repo's latest release
 /// (stable) or its last 30 releases, pre-releases included (beta).
 fn api_url(channel: &str) -> String {
-    std::env::var("VIMP_UPDATE_URL").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| match channel {
+    update_url_override().unwrap_or_else(|| match channel {
         "beta" => format!("https://api.github.com/repos/{REPO}/releases?per_page=30"),
         _ => format!("https://api.github.com/repos/{REPO}/releases/latest"),
     })
@@ -562,10 +570,7 @@ pub fn pick<'a>(list: &'a [Release], want: &Want) -> Result<&'a Release, String>
 
 /// The releases on GitHub that can be picked (its last 100), newest first.
 pub fn releases() -> Result<Vec<Release>, String> {
-    let url = std::env::var("VIMP_UPDATE_URL")
-        .ok()
-        .filter(|u| !u.trim().is_empty())
-        .unwrap_or_else(|| format!("https://api.github.com/repos/{REPO}/releases?per_page=100"));
+    let url = update_url_override().unwrap_or_else(|| format!("https://api.github.com/repos/{REPO}/releases?per_page=100"));
     releases_from(&api_get(&url, &format!("{REPO} has no releases yet"))?)
 }
 
@@ -1009,11 +1014,11 @@ mod tests {
 
     #[test]
     fn release_from_github() {
-        let api = r###"{"url":"x","html_url":"https://github.com/bcortezf/VI-MP/releases/tag/v0.2.2","tag_name":"v0.2.2",
+        let api = r###"{"url":"x","html_url":"https://github.com/VALOU3336/VI-MP_custom_mapping/releases/tag/v0.2.2","tag_name":"v0.2.2",
           "draft":false,"prerelease":false,"body":"## What's new\r\n- auto-update",
           "assets":[{"name":"notes.txt","size":3,"browser_download_url":"https://x/notes.txt"},
             {"name":"VI-MP-v0.2.2-windows-x64.zip","size":4020616,"digest":"sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-             "browser_download_url":"https://github.com/bcortezf/VI-MP/releases/download/v0.2.2/VI-MP-v0.2.2-windows-x64.zip"}]}"###;
+             "browser_download_url":"https://github.com/VALOU3336/VI-MP_custom_mapping/releases/download/v0.2.2/VI-MP-v0.2.2-windows-x64.zip"}]}"###;
         let r = release_from(api, "stable").unwrap();
         assert_eq!(r.tag, "v0.2.2");
         assert_eq!(r.asset, "VI-MP-v0.2.2-windows-x64.zip");
@@ -1261,14 +1266,15 @@ mod tests {
     fn downloads_only_from_the_repos_releases() {
         let ok = format!("https://github.com/{REPO}/releases/download/v0.2.5/VI-MP-v0.2.5-windows-x64.zip");
         assert!(trusted_url(&ok, false));
-        assert!(trusted_url(&ok.replace("bcortezf/VI-MP", "BCortezF/vi-mp"), false), "GitHub names ignore case");
+        assert!(trusted_url(&ok.replace("VALOU3336/VI-MP_custom_mapping", "Valou3336/vi-mp_CUSTOM_mapping"), false), "GitHub names ignore case");
         for bad in [
-            "http://github.com/bcortezf/VI-MP/releases/download/v0.2.5/x.zip",
+            "http://github.com/VALOU3336/VI-MP_custom_mapping/releases/download/v0.2.5/x.zip",
+            "https://github.com/bcortezf/VI-MP/releases/download/v0.2.5/x.zip",
             "https://github.com/someone/VI-MP/releases/download/v0.2.5/x.zip",
-            "https://github.com/bcortezf/VI-MP-fork/releases/download/v0.2.5/x.zip",
-            "https://github.com.evil.example/bcortezf/VI-MP/releases/download/v0.2.5/x.zip",
-            "https://github.com/bcortezf/VI-MP/releases/download/../../../other/x.zip",
-            "https://github.com/bcortezf/VI-MP/releases/download/",
+            "https://github.com/VALOU3336/VI-MP_custom_mapping-fork/releases/download/v0.2.5/x.zip",
+            "https://github.com.evil.example/VALOU3336/VI-MP_custom_mapping/releases/download/v0.2.5/x.zip",
+            "https://github.com/VALOU3336/VI-MP_custom_mapping/releases/download/../../../other/x.zip",
+            "https://github.com/VALOU3336/VI-MP_custom_mapping/releases/download/",
             "https://evil.example/x.zip",
             "file:///C:/test/x.zip",
         ] {
@@ -1281,10 +1287,10 @@ mod tests {
     #[test]
     fn a_release_lists_its_checksums_file() {
         let api = r#"{"tag_name":"v0.2.5","assets":[
-            {"name":"VI-MP-v0.2.5-windows-x64.zip","size":1,"browser_download_url":"https://github.com/bcortezf/VI-MP/releases/download/v0.2.5/VI-MP-v0.2.5-windows-x64.zip"},
-            {"name":"SHA256SUMS.txt","size":1,"browser_download_url":"https://github.com/bcortezf/VI-MP/releases/download/v0.2.5/SHA256SUMS.txt"}]}"#;
+            {"name":"VI-MP-v0.2.5-windows-x64.zip","size":1,"browser_download_url":"https://github.com/VALOU3336/VI-MP_custom_mapping/releases/download/v0.2.5/VI-MP-v0.2.5-windows-x64.zip"},
+            {"name":"SHA256SUMS.txt","size":1,"browser_download_url":"https://github.com/VALOU3336/VI-MP_custom_mapping/releases/download/v0.2.5/SHA256SUMS.txt"}]}"#;
         let r = release_from(api, "stable").unwrap();
-        assert_eq!(r.sums_url.as_deref(), Some("https://github.com/bcortezf/VI-MP/releases/download/v0.2.5/SHA256SUMS.txt"));
+        assert_eq!(r.sums_url.as_deref(), Some("https://github.com/VALOU3336/VI-MP_custom_mapping/releases/download/v0.2.5/SHA256SUMS.txt"));
         assert_eq!(r.sha256, None);
         assert_eq!(release_from(r#"{"tag_name":"v1","assets":[{"name":"a-windows-x64.zip","browser_download_url":"u"}]}"#, "stable").unwrap().sums_url, None);
     }

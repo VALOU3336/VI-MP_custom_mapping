@@ -736,6 +736,9 @@ pub struct ServerInfo {
 /// The longest password a HELLO carries (bytes).
 pub const MAX_PASSWORD: usize = 64;
 
+/// HTTPS endpoint for exchanging a password for a temporary UDP join ticket.
+pub const JOIN_TICKET_PATH: &str = "/vimp/join-ticket";
+
 /// INFO: u64 the asker's time.
 pub fn info_request(t: u64) -> Vec<u8> {
     let mut w = W::new(INFO);
