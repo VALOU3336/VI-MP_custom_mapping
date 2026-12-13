@@ -58,7 +58,7 @@ impl Family {
     /// The program's file names (larp's forks that renamed it too).
     fn exe_names(self) -> &'static [&'static str] {
         match self {
-            Family::Larp => &["larp.exe", "vodka.exe"],
+            Family::Larp => &["larp.exe", "vodka.exe", "vodka-tequesta-compact.exe"],
             Family::Victory => &["victory.exe"],
             Family::Darner => &["darner.exe"],
             Family::Custom => &[],
@@ -225,7 +225,7 @@ impl Runtime {
     /// launcher-config.json, else `<sub>` beside that file) when it exists: where VODKA players' saves,
     /// settings.ini and shader caches really are.
     fn vodka_launcher_dir(&self, key: &str, sub: &str) -> Option<PathBuf> {
-        if self.variant() != "vodka" {
+        if !self.variant().starts_with("vodka") {
             return None;
         }
         let home = PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka");

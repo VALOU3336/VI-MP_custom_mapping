@@ -9,7 +9,7 @@
 //                    { cmd: 'copy', text } | { cmd: 'win', what: 'min'|'max'|'close'|'drag' }
 //                    { cmd: 'open', link: 'discord'|'fluxer'|'github' } opens one of the footer's links in the
 //                    browser, by name: the host has the addresses and opens nothing else
-//                    { cmd: 'host_save', name, port, lan, max, password, spawn, resources, ensure, convars, tickHz, range, start }
+//                    { cmd: 'host_save', name, port, lan, max, password, spawn, resources, ensure, convars, mappingFolder, mappingKit, mappingFacades, tickHz, range, start }
 //                    (ensure: one resource a line; convars: one key=value a line) | { cmd: 'host_stop' }
 //                    { cmd: 'play', id, password }: password only for a locked server
 //                    { cmd: 'manual', host, port, name } adds a server by hand | { cmd: 'manual', addr, on: false } removes it
@@ -70,13 +70,7 @@
   ];
   let savedSrc = null;
   try { savedSrc = localStorage.getItem('vimp.source'); } catch (_) { /* no storage */ }
-  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null, joinTick: null };
-  const JOIN_STEPS = [
-    ['Preparing client', 'Verifying vimp.asi and ViceHook…'],
-    ['Installing mods', 'Copying the client into the game layer…'],
-    ['Starting game', 'Launching the layer with VI:MP…'],
-    ['Connecting', 'Opening the multiplayer session…'],
-  ];
+  const st = { servers: [], sel: null, view: 'all', src: SOURCES.some((x) => x[0] === savedSrc) ? savedSrc : null, filter: 'all', q: '', info: {}, update: null, updHidden: false, confirm: null, versions: null, verAsked: false, verPick: null, verConfirm: null, gone: { manual: new Set(), recent: new Set() }, join: null };
 
   const pingClass = (p) => (p == null ? '' : p < 80 ? 'p-ok' : p < 160 ? 'p-warn' : 'p-bad');
   const alive = (s) => s.ping != null;
@@ -381,6 +375,13 @@
         ${err('max') || '<div class="hint">sv_maxclients, 1 to 255.</div>'}</div>
       <div class="row"><label>Spawn</label><div class="xyz">${['X', 'Y', 'Z', 'Heading'].map((l, i) => `<label class="field ${bad('spawn')}"><em>${l}</em><input id="h-sp${i}" value="${esc(f.spawnParts[i])}" spellcheck="false"></label>`).join('')}</div><div class="btn2" id="h-spreset">Default</div>
         ${err('spawn') || '<div class="hint">Where freeroam players start (vimp_spawn). Default: the beach in Vice City.</div>'}</div>
+      <h2 id="h-mapping">Mapping</h2>
+      <div class="row"><label for="h-map-folder">Mapping folder</label><label class="field ${bad('mapping')}"><input id="h-map-folder" value="${esc(f.mappingFolder || '')}" placeholder="Optional" spellcheck="false"></label><button type="button" class="btn2" data-browse="mapping-folder">Browse</button>
+        ${err('mapping') || '<div class="hint">Choose the folder created by Export game. VI:MP reads mapping.rmp and manifest.json there.</div>'}</div>
+      <div class="row"><label for="h-map-kit">Mapping kit</label><label class="field"><input id="h-map-kit" value="${esc(f.mappingKit || '')}" placeholder="Use the configured kit" spellcheck="false"></label><button type="button" class="btn2" data-browse="mapping-kit">Browse</button>
+        <div class="hint">Choose the folder with MapLoader, ViceHook and VODKA once, then reuse it for other exports.</div></div>
+      <div class="row"><label for="h-map-facades">Facades</label><select id="h-map-facades"><option value="true"${f.mappingFacades === false ? '' : ' selected'}>Include exported facades</option><option value="false"${f.mappingFacades === false ? ' selected' : ''}>Placements only</option></select><span></span>
+        <div class="hint">Facades and collisions come from mapping.rpfmod and require VODKA compact.</div></div>
       <h2>Resources</h2>
       <div class="row"><label for="h-res">Folder</label><label class="field ${bad('resources')}"><input id="h-res" value="${esc(f.resources)}" placeholder="${esc(f.resdir ? `Default: ${f.resdir}` : '')}" spellcheck="false"></label><div class="btn2" data-browse="res">Browse</div>
         ${err('resources') || `<div class="hint">A folder per resource, with its fxmanifest.lua; [category] folders work. Empty: the resources folder beside server.cfg.</div>`}</div>
@@ -456,6 +457,8 @@
     syncConvars();
     f.name = $('#h-name').value; f.password = $('#h-password').value; f.port = $('#h-port').value; f.max = $('#h-max').value;
     if ($('#h-hz')) { f.tickHz = $('#h-hz').value; f.range = $('#h-range').value; }
+    f.mappingFolder = $('#h-map-folder').value; f.mappingKit = $('#h-map-kit').value;
+    f.mappingFacades = $('#h-map-facades').value === 'true';
     f.resources = $('#h-res').value; f.spawnParts = [0, 1, 2, 3].map((i) => $(`#h-sp${i}`).value.trim());
     const e = {};
     if (!f.name.trim()) e.name = 'It needs a name.';
@@ -482,6 +485,7 @@
     send({ cmd: 'host_save', name: f.name.trim(), port: String(Number(f.port)), lan: !!f.lan, max: String(Number(f.max)), password: f.password,
       spawn: sp.join(','), resources: f.resources.trim(), ensure: f.ensure.join('\n'),
       convars: f.convars.filter(([k, v]) => k.trim() || v.trim()).map(([k, v]) => `${k.trim()}=${v}`).join('\n'),
+      mappingFolder: f.mappingFolder.trim(), mappingKit: f.mappingKit.trim(), mappingFacades: f.mappingFacades,
       tickHz: String(Number(f.tickHz)), range: String(Number(f.range)), start: !!start });
     drawHost();
   }
@@ -805,7 +809,7 @@
   const joinMode = () => {
     if (st.join.error) return 'Refused';
     const s = String(st.join.step || '').toLowerCase();
-    if (s.includes('download') || s.includes('resource') || s.includes('loading')) return 'Resources';
+    if (s.includes('download') || s.includes('resource') || s.includes('mapping') || s.includes('facades')) return 'Resources';
     if (s.includes('install') || s.includes('prepar')) return 'Client';
     if (s.includes('game') || s.includes('start') || s.includes('finish')) return 'Launch';
     if (s.includes('connect')) return 'Network';
@@ -843,18 +847,16 @@
       </aside>`;
   };
   const endJoin = (err) => {
-    clearInterval(st.joinTick);
-    st.joinTick = null;
     if (err) {
-      st.join = { ...(st.join || {}), active: true, error: true, sub: err, step: 'Could not connect', progress: 1 };
+      st.join = { ...(st.join || {}), active: true, error: true, sub: err, step: 'Could not connect' };
       drawJoin();
       setTimeout(() => { st.join = null; drawJoin(); }, 9000);
       return;
     }
     if (st.join) {
       st.join.progress = 1;
-      st.join.step = 'In game';
-      st.join.sub = 'The game is loading — follow the in-game progress overlay.';
+      st.join.step = 'Game started';
+      st.join.sub = 'The in-game overlay shows the rest of the connection.';
       st.join.log = [...(st.join.log || []), 'Client handed off to the game'];
       drawJoin();
     }
@@ -865,35 +867,10 @@
     st.join = {
       active: true, server: s.name, addr: s.addr, resources: res, resourceCount: res.length,
       photo: s.photo, mode: s.mode, language: s.language,
-      progress: 0.06, step: JOIN_STEPS[0][0], sub: JOIN_STEPS[0][1],
-      log: [`Connecting to ${s.addr}`, `Server: ${s.name}`], resIdx: 0, tick: 0,
+      progress: 0.06, step: 'Connecting', sub: 'Checking the server and its mapping requirements…',
+      log: [`Connecting to ${s.addr}`, `Server: ${s.name}`],
     };
     drawJoin();
-    clearInterval(st.joinTick);
-    st.joinTick = setInterval(() => {
-      if (!st.join || !st.join.active || st.join.error) return;
-      st.join.tick += 1;
-      const t = st.join.tick;
-      const base = Math.min(0.75, 0.08 + t * 0.016);
-      if (t <= JOIN_STEPS.length) {
-        const stp = JOIN_STEPS[t - 1];
-        st.join.step = stp[0];
-        st.join.sub = stp[1];
-        st.join.log.push(stp[0] + '…');
-      } else if (res.length && st.join.resIdx < res.length) {
-        const r = res[st.join.resIdx++];
-        st.join.step = 'Downloading resources';
-        st.join.sub = `Fetching resource ${r}`;
-        st.join.log.push(`Downloading ${r}/…`);
-      } else {
-        st.join.step = 'Loading resources';
-        st.join.sub = 'Starting scripts and syncing with the server…';
-        st.join.progress = Math.min(0.9, (st.join.progress || 0) + 0.015);
-      }
-      st.join.progress = Math.max(st.join.progress || 0, base);
-      if (st.join.log.length > 14) st.join.log = st.join.log.slice(-14);
-      drawJoin();
-    }, 520);
   };
   const connect = () => {
     const s = st.servers.find((x) => x.id === st.sel);
@@ -969,7 +946,12 @@
       if (t.closest('#h-save')) return saveHost(false);
       if (t.closest('#h-start')) return saveHost(true);
       if (t.closest('#h-stop')) return send({ cmd: 'host_stop' });
-      if (t.closest('#h-play')) { const h = st.info.hosting; return send({ cmd: 'play', id: `127.0.0.1:${h.port}`, password: f.password || '' }); }
+      if (t.closest('#h-play')) {
+        const h = st.info.hosting;
+        const addr = `127.0.0.1:${h.port}`;
+        startJoin({ name: h.name, addr, resources: st.info.host.ensure || [] });
+        return send({ cmd: 'play', id: addr, serverName: h.name, password: st.info.host.password || '' });
+      }
       if (t.closest('#h-showpw')) { const i = $('#h-password'); i.type = i.type === 'password' ? 'text' : 'password'; t.closest('#h-showpw').textContent = i.type === 'password' ? 'Show' : 'Hide'; return; }
       if (t.closest('#h-adv')) { readHost(); f.errors = {}; f.advOpen = st.advOpen = !f.advOpen; return drawHost(); }
       if (t.closest('#h-advreset')) { const a = f.advanced || { tickHz: [10, 20, 30], range: [50, 300, 1000] }; $('#h-hz').value = a.tickHz[1]; $('#h-range').value = a.range[1]; return; }
@@ -987,6 +969,8 @@
       if (t.closest('#h-addcv')) { syncConvars(); f.convars.push(['', '']); drawConvars(); const k = document.querySelectorAll('#h-convars .k'); k[k.length - 1].focus(); return; }
       if (t.closest('[data-cvrm]')) { syncConvars(); f.convars.splice([...document.querySelectorAll('#h-convars .cv')].indexOf(t.closest('.cv')), 1); return drawConvars(); }
       if (t.closest('[data-browse="res"]')) return send({ cmd: 'browse', what: 'resources' });
+      const browse = t.closest('[data-browse="mapping-folder"], [data-browse="mapping-kit"]');
+      if (browse) return send({ cmd: 'browse', what: browse.dataset.browse });
     }
     if (t.closest('#upd-check') || t.closest('#upd-check2')) { st.updHidden = false; return send({ cmd: 'update_check' }); }
     if (t.closest('#upd-restart') || t.closest('#upd-restart2')) return send({ cmd: 'update_restart' });
@@ -1125,7 +1109,19 @@
         setupCheck(); drawSetupLive(); return;
       }
       if (p.what === 'resources') { const i = $('#h-res'); if (i) { i.value = p.path; st.hf.resources = p.path; } return; }
+      if (p.what === 'mapping-folder' || p.what === 'mapping-kit') {
+        const i = $(p.what === 'mapping-folder' ? '#h-map-folder' : '#h-map-kit');
+        if (i) i.value = p.path;
+        return;
+      }
       const i = $(`#s-${p.what}`); if (i) i.value = p.path;
+    },
+    mappingError(error) {
+      if (st.view !== 'host') return window.vimp.notice({ kind: 'bad', text: error });
+      readHost();
+      st.hf.errors.mapping = error;
+      drawHost();
+      $('#h-mapping').scrollIntoView({ block: 'center' });
     },
     join(j) {
       if (!st.join) return;

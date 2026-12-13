@@ -148,6 +148,34 @@ fn an_old_client_is_told_to_update() {
 }
 
 #[test]
+fn mapped_server_requires_the_revision_advertised_before_launch() {
+    let revision = [42; 32];
+    let mut core = Core::new(Config { mapping: Some(revision), ..Config::default() });
+    let addr = "127.0.0.1:5000".parse().unwrap();
+    core.on_datagram(addr, &vimp_proto::info_request(123), 0);
+    let info = vimp_proto::ServerInfo::decode(&core.take_out()[0].1).unwrap();
+    assert_eq!(info.mapping, Some(revision));
+    for offered in [None, Some([17; 32])] {
+        let mut hello = Msg::hello_with_session("Ada", "", "", 7);
+        hello.extend(offered.into_iter().flatten());
+        core.on_datagram(addr, &hello, 1);
+        assert!(matches!(Msg::decode(&core.take_out()[0].1), Some(Msg::Refuse { .. })));
+        assert!(core.player_names().is_empty());
+    }
+
+    let mut hello = Msg::hello_with_session("Ada", "", "", 7);
+    hello.extend(revision);
+    core.on_datagram(addr, &hello, 2);
+    assert_eq!(core.player_names().len(), 1);
+    assert!(core.take_out().iter().any(|(_, bytes)| matches!(Msg::decode(bytes), Some(Msg::Welcome { .. }))));
+
+    let mut plain = Core::new(Config::default());
+    plain.on_datagram(addr, &hello, 2);
+    assert!(matches!(Msg::decode(&plain.take_out()[0].1), Some(Msg::Refuse { .. })));
+    assert!(plain.player_names().is_empty());
+}
+
+#[test]
 fn a_password_server_lets_in_only_who_knows_it() {
     let mut core = Core::new(Config { password: Some("hunter2".into()), ..Config::default() });
     let refused = |core: &mut Core, b: &[u8], from: usize| {

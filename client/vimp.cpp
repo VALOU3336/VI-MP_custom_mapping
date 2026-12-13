@@ -21,6 +21,7 @@
 #include <cstring>
 #include <deque>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <map>
 #include <string>
@@ -65,6 +66,8 @@ std::string g_dir;  // this plugin's folder, with a trailing backslash
 struct Settings {
     std::string server = "127.0.0.1:7788";
     std::string password;                    // password (or VIMP_PASSWORD): the server's sv_password, sent in HELLO
+    std::array<uint8_t, 32> mappingRevision{};
+    bool hasMapping = false;
     std::string name;
     uint64_t model = 0x32EDCFD0174003E8ull;  // a_m_m_aa_bigshot_beachpop_mixed_high_00
     follow::Mode move = follow::LEAD;        // move=lead (default, best in the autotest), blend, task, set
@@ -532,6 +535,18 @@ void loadSettings() {
     }
     keepPreviousLog();  // before the first line opens the log anew
     g_cfg.password = iniString("password", "");
+    char mapping[65]{};
+    g_cfg.hasMapping = GetEnvironmentVariableA("VIMP_MAPPING_REVISION", mapping, sizeof mapping) == 64;
+    auto hexDigit = [](char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    for (size_t i = 0; g_cfg.hasMapping && i < g_cfg.mappingRevision.size(); ++i) {
+        const int hi = hexDigit(mapping[2 * i]), lo = hexDigit(mapping[2 * i + 1]);
+        if (hi < 0 || lo < 0) g_cfg.hasMapping = false;
+        else g_cfg.mappingRevision[i] = static_cast<uint8_t>(hi * 16 + lo);
+    }
     // model = auto (our own ped's model, the default) or a key; fallback_model = what to show when a model can't be made.
     std::string model = iniString("model", "auto");
     g_cfg.sendRealModel = model == "auto" || model.empty();
@@ -6045,6 +6060,9 @@ void tickBody() {
         for (size_t i = 0; i < n; i++) w.put<uint8_t>(static_cast<uint8_t>(g_cfg.password[i]));
         if (!g_session) g_session = newSession();
         w.put<uint64_t>(g_session);
+        if (g_cfg.hasMapping) {
+            for (auto byte : g_cfg.mappingRevision) w.put<uint8_t>(byte);
+        }
         sendMsg(w);
         g_lastHello = now;
     }

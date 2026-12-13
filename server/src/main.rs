@@ -666,7 +666,20 @@ fn dir_size(d: &std::path::Path) -> u64 {
 }
 
 fn main() {
-    let (bind, cfg, opts) = config();
+    let (bind, mut cfg, opts) = config();
+    let mapping = opts.cfg.as_ref().zip(opts.cfg_path.as_deref()).and_then(|(file, path)| {
+        match vimp_server::mapping::Publication::load(file, std::path::Path::new(path), cfg.password.as_deref()) {
+            Ok(publication) => publication.map(std::sync::Arc::new),
+            Err(e) => {
+                log(&format!("mapping: {e}"));
+                std::process::exit(1)
+            }
+        }
+    });
+    if let Some(publication) = &mapping {
+        cfg.mapping = Some(publication.revision);
+        log(&format!("mapping: {} ({})", publication.release, vimp_proto::mapping::hex(&publication.revision)));
+    }
     let sock = UdpSocket::bind(&bind).unwrap_or_else(|e| {
         eprintln!("cannot bind {bind}: {e}");
         std::process::exit(1)
@@ -738,8 +751,13 @@ fn main() {
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
     // FXServer's info.json, players.json and dynamic.json, on the TCP port of the same number.
-    let http = match vimp_server::http::Http::bind(&bind) {
+    let mapping_required = mapping.is_some();
+    let http = match vimp_server::http::Http::bind(&bind, mapping) {
         Ok(h) => Some(h),
+        Err(e) if mapping_required => {
+            log(&format!("mapping: cannot serve downloads on tcp {bind}: {e}"));
+            std::process::exit(1)
+        }
         Err(e) => {
             log(&format!("http: cannot listen on tcp {bind}: {e} (no info.json)"));
             None

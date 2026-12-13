@@ -18,6 +18,7 @@
 pub mod blob;
 pub mod client;
 pub mod latent;
+pub mod mapping;
 pub mod rec;
 pub mod sim;
 mod timeline;
@@ -628,12 +629,21 @@ impl Msg {
 
     /// The session number a HELLO carries after the password, if any (older clients send none).
     pub fn hello_session(b: &[u8]) -> Option<u64> {
+        let at = Self::hello_session_offset(b)?;
+        Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
+    }
+
+    fn hello_session_offset(b: &[u8]) -> Option<usize> {
         Self::hello_version(b)?;
         let at = 6 + *b.get(5)? as usize;
         let at = at + 1 + *b.get(at)? as usize;
-        let at = at + 1 + *b.get(at)? as usize;
-        let s = b.get(at..at + 8)?;
-        Some(u64::from_le_bytes(s.try_into().ok()?))
+        Some(at + 1 + *b.get(at)? as usize)
+    }
+
+    /// SHA-256 of the pre-launch mapping manifest after the session number.
+    pub fn hello_mapping(b: &[u8]) -> Option<mapping::Revision> {
+        let at = Self::hello_session_offset(b)? + 8;
+        b.get(at..at + 32)?.try_into().ok()
     }
 
     /// A WELCOME that repeats the session number of the HELLO it answers (an older client reads no further than
@@ -719,6 +729,8 @@ pub struct ServerInfo {
     pub spawn: Option<[f32; 4]>,
     /// It asks for a password (sv_password). Older servers do not say: false.
     pub locked: bool,
+    /// A required mapping publication. Absent for older servers and servers without a mapping.
+    pub mapping: Option<mapping::Revision>,
 }
 
 /// The longest password a HELLO carries (bytes).
@@ -759,6 +771,9 @@ impl ServerInfo {
             None => w.u8(0),
         }
         w.u8(self.locked as u8);
+        if let Some(revision) = self.mapping {
+            w.0.extend_from_slice(&revision);
+        }
         w.0
     }
 
@@ -770,7 +785,8 @@ impl ServerInfo {
         let (t, version, name, players, max) = (r.u64()?, r.u16()?, r.str()?, r.u8()?, r.u8()?);
         let spawn = if r.u8()? != 0 { Some([r.f32()?, r.f32()?, r.f32()?, r.f32()?]) } else { None };
         let locked = r.u8().unwrap_or(0) != 0;
-        Some(ServerInfo { t, version, name, players, max, spawn, locked })
+        let mapping = r.0.get(..32).and_then(|b| b.try_into().ok());
+        Some(ServerInfo { t, version, name, players, max, spawn, locked, mapping })
     }
 }
 
@@ -1170,7 +1186,7 @@ mod tests {
         assert_eq!(read_info_request(&info_request(77)), Some(77));
         assert_eq!(read_info_request(&Msg::Ping { t: 77 }.encode()), None);
         for (spawn, locked) in [(None, false), (Some([1.0, -2.5, 30.0, 90.0]), true)] {
-            let i = ServerInfo { t: 5, version: VERSION, name: "Home".into(), players: 3, max: 32, spawn, locked };
+            let i = ServerInfo { t: 5, version: VERSION, name: "Home".into(), players: 3, max: 32, spawn, locked, mapping: None };
             assert_eq!(ServerInfo::decode(&i.encode()), Some(i.clone()));
             // An older server's reply has no locked byte.
             let mut old = i.encode();

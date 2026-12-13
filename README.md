@@ -17,8 +17,7 @@ the mod's own interface.
 
 **Community:** [Discord](https://discord.gg/PAAVfqVw6M) · [Fluxer](https://fluxer.gg/d1mOVKb1) · website [vimp.app](https://vimp.app).
 
-<img width="1909" height="1077" alt="Captura de pantalla 2026-12-13 005515" src="https://github.com/user-attachments/assets/15e8d19f-82b7-4bf4-97cb-a4964eeacc14" />
-
+![The in-game interface: name tags, the player list, notices and the connection badge](design/screenshots/overlay.png)
 
 | Part | What it is |
 |---|---|
@@ -123,6 +122,9 @@ The host runs `vimp-server --bind 0.0.0.0:7788` and opens UDP 7788 in their fire
 `server=<host ip>:7788` in `vimp.ini`.
 
 To run it on a server or a hosting panel instead, see [`examples/`](examples/) (Pterodactyl so far).
+
+For custom placements and facades with VODKA, see the [server mapping setup](docs/MAPPING.md). The launcher
+downloads and verifies the required mapping revision before starting the game.
 
 ## Event limits
 

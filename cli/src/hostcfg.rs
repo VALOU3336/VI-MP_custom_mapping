@@ -4,12 +4,33 @@
 
 use std::path::{Path, PathBuf};
 
+use vimp_proto::mapping;
 use vimp_proto::{DEFAULT_PORT, DEFAULT_RANGE, DEFAULT_TICK_HZ, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ};
 
 /// Where a hosted server puts freeroam players unless told otherwise: a beach in Vice City.
 pub const DEFAULT_SPAWN: &str = "-2283.9,-5936.5,2.9,0";
 /// The protocol carries the player count in one byte.
 pub const MAX_PLAYERS: u32 = 255;
+pub const MAPPING_PINS: [&str; 3] =
+    [mapping::MAP_LOADER.hash_var, mapping::VICE_HOOK.hash_var, "vimp_mapping_runtime_sha256"];
+
+pub struct MappingKit {
+    pub loader: PathBuf,
+    pub vicehook: PathBuf,
+    pub runtime: Option<PathBuf>,
+}
+
+impl MappingKit {
+    fn in_folder(dir: &Path, needs_runtime: bool) -> Option<Self> {
+        let find = |name| [dir.join("mods").join(name), dir.join(name)].into_iter().find(|p| p.is_file());
+        Some(Self {
+            loader: find(mapping::MAP_LOADER.name)?,
+            vicehook: find(mapping::VICE_HOOK.name)?,
+            runtime: ["vodka-tequesta-compact.exe", "vodka.exe"].into_iter().map(|name| dir.join(name))
+                .find(|p| p.is_file() && (!needs_runtime || crate::runtime::file_has(p, "LARP_LEVELS_RPF_PATCH"))),
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HostCfg {
@@ -27,6 +48,9 @@ pub struct HostCfg {
     pub range: u32,
     /// The resources folder; empty: `resources` beside server.cfg.
     pub resources: String,
+    /// The publication or GTA6 Mapper directory. Empty for an unmodified server map.
+    pub mapping: String,
+    pub mapping_facades: bool,
     /// `ensure` lines, in order.
     pub ensure: Vec<String>,
     /// `set key value` lines.
@@ -47,6 +71,8 @@ impl HostCfg {
             tick_hz: DEFAULT_TICK_HZ,
             range: DEFAULT_RANGE as u32,
             resources: String::new(),
+            mapping: String::new(),
+            mapping_facades: true,
             ensure: Vec::new(),
             convars: Vec::new(),
             extra: Vec::new(),
@@ -75,6 +101,8 @@ impl HostCfg {
                 (_, "sv_password") => c.password = val,
                 (_, "vimp_spawn") => c.spawn = val,
                 (_, "vimp_resources") => c.resources = val,
+                (_, "vimp_mapping") => c.mapping = val,
+                (_, "vimp_mapping_facades") => c.mapping_facades = val != "off",
                 (_, "vimp_tick_hz") => c.tick_hz = val.trim().parse().unwrap_or(c.tick_hz),
                 (_, "vimp_range") => c.range = val.trim().parse::<f32>().map(|r| r.round() as u32).unwrap_or(c.range),
                 ("set", _) => c.convars.push((w[1].clone(), val)),
@@ -161,6 +189,12 @@ impl HostCfg {
         if !self.resources.trim().is_empty() {
             o.push_str(&format!("set vimp_resources {}\n", q(self.resources.trim())));
         }
+        if !self.mapping.trim().is_empty() {
+            o.push_str(&format!("set vimp_mapping {}\n", q(self.mapping.trim())));
+        }
+        if !self.mapping_facades {
+            o.push_str("set vimp_mapping_facades \"off\"\n");
+        }
         if !self.convars.is_empty() {
             o.push('\n');
             for (k, v) in &self.convars {
@@ -189,6 +223,67 @@ impl HostCfg {
             "" => cfg.parent().unwrap_or(Path::new(".")).join("resources"),
             r => PathBuf::from(r),
         }
+    }
+
+    /// Reads the selected kit and configures its hashes and any approved server downloads.
+    pub fn prepare_mapping(&mut self, cfg: &Path, kit: &str, configured: Option<MappingKit>) -> Result<Option<MappingKit>, String> {
+        if self.mapping.is_empty() {
+            return Ok(None);
+        }
+        let folder = cfg.parent().unwrap_or(Path::new(".")).join(&self.mapping);
+        let export = mapping::Export::open(&folder)?;
+        let needs_runtime = self.mapping_facades && export.facade_path()?.is_some();
+        let resolved = if kit.is_empty() {
+            let configured = configured.filter(|kit| kit.loader.is_file() && kit.vicehook.is_file());
+            if export.manifest.is_some() {
+                configured.or_else(|| MappingKit::in_folder(&folder, needs_runtime))
+            } else {
+                MappingKit::in_folder(&folder, needs_runtime).or(configured)
+            }
+        } else {
+            MappingKit::in_folder(Path::new(kit), needs_runtime)
+        };
+        let Some(MappingKit { loader, vicehook, runtime }) = resolved else {
+            // A server already configured by hand can continue using its pinned kit on another computer.
+            let required_pins = if needs_runtime { &MAPPING_PINS[..] } else { &MAPPING_PINS[..2] };
+            if kit.is_empty() && required_pins.iter().all(|key| {
+                self.convars.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .is_some_and(|(_, value)| mapping::parse_digest(value).is_some())
+            }) {
+                return Ok(None);
+            }
+            return Err("In Mapping kit, choose the folder containing MapLoader.asi and ViceHook.dll. You can reuse it for other exports".into());
+        };
+        let runtime = runtime.filter(|p| p.is_file());
+        if needs_runtime && !runtime.as_ref().is_some_and(|p| crate::runtime::file_has(p, "LARP_LEVELS_RPF_PATCH")) {
+            return Err("This export has a facade add-on. Choose the kit containing vodka-tequesta-compact.exe, or select Placements only".into());
+        }
+        let absolute = |path: PathBuf| std::path::absolute(path).map_err(|e| e.to_string());
+        let loader = absolute(loader)?;
+        let vicehook = absolute(vicehook)?;
+        let runtime = runtime.map(absolute).transpose()?;
+        let hashes = mapping::Runtime {
+            map_loader_sha256: crate::update::sha256_file(&loader)?,
+            vice_hook_sha256: crate::update::sha256_file(&vicehook)?,
+            vodka_compact_sha256: runtime.as_ref().filter(|_| needs_runtime).map(|p| crate::update::sha256_file(p)).transpose()?,
+        };
+        export.verify_kit(&hashes)?;
+        self.convars.retain(|(key, _)| {
+            !MAPPING_PINS.iter().any(|pin| key.eq_ignore_ascii_case(pin))
+                && !key.eq_ignore_ascii_case(mapping::MAP_LOADER.file_var)
+                && !key.eq_ignore_ascii_case(mapping::VICE_HOOK.file_var)
+        });
+        for (dependency, path, sha256) in [
+            (mapping::MAP_LOADER, &loader, &hashes.map_loader_sha256),
+            (mapping::VICE_HOOK, &vicehook, &hashes.vice_hook_sha256),
+        ] {
+            if dependency.approved_size(sha256).is_some() {
+                self.convars.push((dependency.file_var.to_string(), path.display().to_string()));
+            }
+        }
+        let pins = [Some(hashes.map_loader_sha256), Some(hashes.vice_hook_sha256), hashes.vodka_compact_sha256];
+        self.convars.extend(MAPPING_PINS.into_iter().zip(pins).filter_map(|(key, hash)| Some((key.to_string(), hash?))));
+        Ok(Some(MappingKit { loader, vicehook, runtime }))
     }
 }
 
@@ -274,6 +369,8 @@ mod tests {
         c.password = "hunter \"2\"".into();
         c.tick_hz = 30;
         c.range = 500;
+        c.mapping = r"D:\Jeux\Test GTA6 Mapping".into();
+        c.mapping_facades = false;
         c.ensure = vec!["chat".into(), "hello".into()];
         c.convars = vec![("game_mode".into(), "freeroam race".into())];
         c.extra = vec!["setr voice_enableUi 0".into(), "add_ace group.admin command allow".into()];
@@ -281,6 +378,8 @@ mod tests {
         assert!(text.contains("endpoint_add_udp \"0.0.0.0:7790\""), "{text}");
         assert!(text.contains("sv_maxclients 12"));
         assert!(text.contains("set vimp_tick_hz 30") && text.contains("set vimp_range 500"), "{text}");
+        assert!(text.contains(r#"set vimp_mapping "D:\Jeux\Test GTA6 Mapping""#));
+        assert!(text.contains("set vimp_mapping_facades \"off\""));
         assert!(!HostCfg::new("x").to_cfg().contains("vimp_tick_hz"), "defaults are not written");
         let back = HostCfg::parse(&text, HostCfg::new("x"));
         assert_eq!(back, HostCfg { password: "hunter '2'".into(), ..c });
@@ -294,6 +393,72 @@ mod tests {
         assert_eq!(c.ensure, vec!["chat"]);
         assert_eq!(c.extra, vec!["sets tags \"rp\""]);
         assert_eq!(c.spawn, DEFAULT_SPAWN);
+    }
+
+    #[test]
+    fn prepares_mapper_exports_and_pins_the_kit() {
+        let root = std::env::temp_dir().join(format!("vimp-host-mapping-{}", std::process::id()));
+        let kit = root.join("GTA6 Mapper");
+        let exports = [
+            ("mods/CustomMap/mapping.rmp", "MAPLOADER_WORLD 1\n"),
+            ("mods/MapperFacades/files/mapping.rpfmod", "facades"),
+            ("mods/MapLoader.asi", "map loader"),
+            ("mods/ViceHook.dll", "vice hook"),
+            ("vodka-tequesta-compact.exe", "LARP_LEVELS_RPF_PATCH"),
+        ];
+        for (path, bytes) in exports {
+            let path = kit.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let path = root.join("server.cfg");
+        let mut cfg = HostCfg::new("Custom world");
+        cfg.mapping = "GTA6 Mapper".into();
+        let local = cfg.prepare_mapping(&path, "", None).unwrap().unwrap();
+        assert_eq!(local.loader, kit.join("mods/MapLoader.asi"));
+        assert_eq!(local.vicehook, kit.join("mods/ViceHook.dll"));
+        assert_eq!(local.runtime.as_deref(), Some(kit.join("vodka-tequesta-compact.exe").as_path()));
+        assert_eq!(cfg.convars.len(), 3);
+        assert!(cfg.convars.iter().all(|(key, value)| MAPPING_PINS.contains(&key.as_str()) && mapping::parse_digest(value).is_some()));
+
+        cfg.mapping_facades = false;
+        cfg.prepare_mapping(&path, "", None).unwrap();
+        assert_eq!(cfg.convars.len(), 2);
+        assert!(cfg.to_cfg().contains("set vimp_mapping_facades \"off\""));
+
+        let direct = root.join("Project - Export");
+        std::fs::create_dir(&direct).unwrap();
+        let placements = b"MAPLOADER_WORLD 1\n";
+        std::fs::write(direct.join(mapping::PLACEMENTS), placements).unwrap();
+        std::fs::write(direct.join(mapping::FACADES), b"stale facade").unwrap();
+        let manifest = format!(
+            r#"{{"schema":1,"gameBuild":"{}","release":"project-1","runtime":{{"mapLoaderSha256":"{}","vodkaCompactSha256":"{}"}},"files":[{{"name":"mapping.rmp","format":"MAPLOADER_WORLD 1","size":{},"sha256":"{}"}}]}}"#,
+            mapping::GAME_BUILD,
+            crate::update::sha256_file(&local.loader).unwrap(),
+            crate::update::sha256_file(local.runtime.as_ref().unwrap()).unwrap(),
+            placements.len(),
+            mapping::hex(&mapping::sha256(placements)),
+        );
+        std::fs::write(direct.join("manifest.json"), manifest).unwrap();
+        let mut cfg = HostCfg::new("Export folder");
+        cfg.mapping = "Project - Export".into();
+        let reused = cfg.prepare_mapping(&path, "", Some(local)).unwrap().unwrap();
+        assert_eq!(reused.loader, kit.join("mods/MapLoader.asi"));
+        assert_eq!(cfg.convars.len(), 2);
+        assert!(cfg.to_cfg().contains("set vimp_mapping \"Project - Export\""));
+        for name in [mapping::PLACEMENTS, mapping::FACADES, "manifest.json"] {
+            std::fs::remove_file(direct.join(name)).unwrap();
+        }
+        std::fs::remove_dir(direct).unwrap();
+
+        for (path, _) in exports {
+            std::fs::remove_file(kit.join(path)).unwrap();
+        }
+        for path in ["mods/MapperFacades/files", "mods/MapperFacades", "mods/CustomMap", "mods"] {
+            std::fs::remove_dir(kit.join(path)).unwrap();
+        }
+        std::fs::remove_dir(kit).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]

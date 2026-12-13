@@ -7,7 +7,7 @@
 # win over this file. Same syntax as FiveM's server.cfg, so most of its habits work here.
 
 # ---------------------------------------------------------------- Network
-# Where to listen. UDP carries the game and voice; TCP on the same port serves the server info.
+# Where to listen. UDP carries the game and voice. TCP serves the server info and mapping downloads.
 # Open both in the firewall / the host's port allocations. The first endpoint_add_udp is used
 # (the --bind flag wins). Default without it: 127.0.0.1:7788 (this PC only).
 #endpoint_add_udp "0.0.0.0:7788"
@@ -29,6 +29,21 @@
 
 # Extra info the server list shows next to the name: "sets" is like "set" but public.
 #sets tags "freeroam, english"
+
+# ---------------------------------------------------------------- Mapping
+# Optional publication folder, relative to this cfg. Use a GTA6 Mapper folder or a folder of exported files.
+# Players download the publication before the game starts. Restart the server to publish changes.
+#set vimp_mapping "mapping/downtown-south"
+#set vimp_mapping_release "downtown-south-1"
+# Turn off facade overlays for a placements-only session.
+#set vimp_mapping_facades "off"
+#set vimp_mapping_loader_sha256 "<SHA-256 of MapLoader.asi>"
+#set vimp_mapping_vicehook_sha256 "<SHA-256 of the mapper's ViceHook.dll>"
+# Optional automatic downloads for the approved mapping kit.
+#set vimp_mapping_loader_file "kit/MapLoader.asi"
+#set vimp_mapping_vicehook_file "kit/ViceHook.dll"
+# Required for mapping.rpfmod:
+#set vimp_mapping_runtime_sha256 "<SHA-256 of vodka-tequesta-compact.exe>"
 
 # ---------------------------------------------------------------- Gameplay
 # World on each client: empty (default, players only + empty map sphere) or local (the game's own NPCs/traffic).

@@ -1,5 +1,5 @@
 # Builds the release folder and zip from built binaries:
-#   tools\package-release.ps1 -Version 0.2.5 -ViceHook C:\vicehook [-Out dist]
+#   tools\package-release.ps1 -Version 0.2.5 -ViceHook C:\vicehook [-Out dist] [-RustBin target\release]
 # Expects target\release\{vimp,vimp-server,vimp-bot}.exe, build\client\Release\vimp.asi, a ViceHook build
 # with the overlay patch (third_party\vicehook-patches) in <ViceHook>\build\Release\ViceHook.dll, its loader
 # (target ViceHookLoader) in <ViceHook>\build\Release\xinput1_4.dll, and libopus in third_party\opus.
@@ -9,11 +9,13 @@
 param(
   [Parameter(Mandatory)][string]$Version,
   [Parameter(Mandatory)][string]$ViceHook,
-  [string]$Out = 'dist'
+  [string]$Out = 'dist',
+  [string]$RustBin = 'target\release'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not [IO.Path]::IsPathRooted($Out)) { $Out = Join-Path $root $Out }
+if (-not [IO.Path]::IsPathRooted($RustBin)) { $RustBin = Join-Path $root $RustBin }
 $name = "VI-MP-v$Version-windows-x64"
 $dir = Join-Path $Out $name
 $zip = "$dir.zip"
@@ -27,10 +29,10 @@ function Copy-Need($from, $to) {
 }
 
 # Programs
-Copy-Need "$root\target\release\vimp.exe" $dir
-Copy-Need "$root\target\release\vimp-server.exe" $dir
+Copy-Need "$RustBin\vimp.exe" $dir
+Copy-Need "$RustBin\vimp-server.exe" $dir
 Copy-Need "$root\packaging\server.cfg.example" $dir
-Copy-Need "$root\target\release\vimp-bot.exe" $dir
+Copy-Need "$RustBin\vimp-bot.exe" $dir
 Copy-Need "$root\build\client\Release\vimp.asi" $dir
 Copy-Need "$ViceHook\build\Release\ViceHook.dll" $dir
 # ViceHook's loader, in its own folder: an xinput1_4.dll beside vimp.exe would be loaded by anything started from

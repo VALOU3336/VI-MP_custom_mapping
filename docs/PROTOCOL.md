@@ -32,7 +32,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 
 | Type | Name | Body | Direction, when |
 |---|---|---|---|
-| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password, u64 session number | client: every 1 s until WELCOME or REFUSE |
+| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password, u64 session number, 32 bytes mapping revision | client: every 1 s until WELCOME or REFUSE |
 | 16 | CONNECTING | u64 the HELLO's session number (0: it had none), u16 + text (UTF-8, at most 512 bytes) | server: not let in yet (below); an older client ignores it |
 | 2 | MOVE | u16 net, u32 seq, u32 t, pose | client: 20 Hz, for each entity it owns; the server drops a seq not newer than the last |
 | 3 | BYE | (none) | client, on leaving |
@@ -42,7 +42,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 | 11 | REFUSE | string reason; then, optionally, u16 + the whole reason (UTF-8, at most 512 bytes) | server: wrong version, server full, banned, kicked |
 | 12 | SNAPSHOT | u32 tick, u8 count, count × (u16 net, u32 t, pose) | server: 20 Hz, the entities in your range, at most 27 per datagram. An entity may come more than once: the poses that arrived since the last tick (at most 3), oldest first, then its newest. With `vimp_relay instant` (default) each MOVE also goes on at once to the players who see it, and the tick leaves out a pose that already went: a player is sent such a SNAPSHOT at most once in `vimp_relay_batch_ms` (10), the poses that came meanwhile together; reliable items go as soon as they are queued |
 | 6 | INFO | u64 asker's time | anyone, no HELLO needed: the server list (`vimp servers`) and freeroam |
-| 13 | INFO_REPLY | u64 the INFO's time, u16 version, string server name, u8 players, u8 max, u8 has spawn, then if 1: f32 x, y, z, heading | server, answer to INFO |
+| 13 | INFO_REPLY | u64 the INFO's time, u16 version, string server name, u8 players, u8 max, u8 has spawn, then if 1: f32 x, y, z, heading; u8 locked, optional 32 bytes mapping revision | server, answer to INFO |
 | 7 | VOICE | u16 seq, u8 flags (1: proximity), f32 range m, u8 n + n i32 channels, u8 m + m u16 players, data (one 20 ms Opus frame) | client, unreliable: see [VOICE.md](VOICE.md) |
 | 8 | VOICE_STATE | i32 channel (0: none), u8 n + n i32 listened channels | client, on change and every second |
 | 14 | VOICE_FROM | u16 speaker, u16 seq, f32 range, data | server, a VOICE passed on to one listener |
@@ -323,6 +323,16 @@ again for each repeated HELLO. It ends with WELCOME or with REFUSE and the reaso
 up after 20 s without a HELLO, and refused ("connection timed out") after `vimp_deferral_timeout` seconds (120).
 At most 32 connect at once, 4 from one address; past that a HELLO is not answered yet. "server full" is said
 only once the resources have let the player in, so that they can keep a queue.
+
+For a [server mapping](MAPPING.md), the revision is the SHA-256 of the bytes served at
+`GET /vimp/mapping/manifest.json` on the server's TCP port. The launcher fetches the map files at
+`/vimp/mapping/<hex revision>/<file name>` and uses the manifest's sizes and SHA-256 digests to check them.
+When the server is configured to publish the native kit, the same route also serves `MapLoader.asi`
+and `ViceHook.dll`. Before accepting either download, the launcher checks the required digest against
+the builds approved in VI:MP. It checks the byte count and SHA-256 before caching the binary.
+Locked servers require the join password hex-encoded in the `X-Vimp-Password` header for these requests.
+The game sends the revision in HELLO after the launcher has prepared the publication. The server checks
+it before admitting the client, including when a restart changes the publication.
 
 ## Putting players out
 

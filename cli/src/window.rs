@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -576,6 +577,7 @@ fn host_json(ctx: &Ctx) -> String {
     format!(
         "{{\"name\":{},\"port\":{},\"lan\":{},\"max\":{},\"password\":{},\"spawn\":{},\"defaultSpawn\":{},\"resources\":{},\"ensure\":[{}],\
          \"convars\":[{}],\"path\":{},\"saved\":{},\"resdir\":{},\"available\":[{}],\
+         \"mappingFolder\":{},\"mappingKit\":{},\"mappingFacades\":{},\
          \"tickHz\":{},\"range\":{},\"advanced\":{{\"tickHz\":[{},{},{}],\"range\":[{},{},{}]}}}}",
         jstr(&c.name),
         c.port,
@@ -591,6 +593,9 @@ fn host_json(ctx: &Ctx) -> String {
         path.is_file(),
         jstr(&resdir.display().to_string()),
         list(&hostcfg::available(&resdir)),
+        jstr(&c.mapping),
+        jstr(&ctx.get("host_mapping_kit").unwrap_or_default()),
+        c.mapping_facades,
         c.tick_hz,
         c.range,
         MIN_TICK_HZ,
@@ -633,6 +638,10 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
     c.password = f("password");
     c.spawn = f("spawn").trim().to_string();
     c.resources = f("resources").trim().to_string();
+    if let Some(folder) = field(msg, "mappingFolder") {
+        c.mapping = folder.trim().to_string();
+        c.mapping_facades = f("mappingFacades") == "true";
+    }
     c.ensure = Vec::new();
     for r in f("ensure").lines().map(str::trim).filter(|r| !r.is_empty()) {
         if !c.ensure.iter().any(|x| x == r) {
@@ -1139,33 +1148,9 @@ impl Host {
                 }
             }
             "host_save" => {
-                let ctx = Ctx::load();
-                let (cfg, bad) = host_cfg_from(msg, host_cfg(&ctx));
-                if !bad.is_empty() {
-                    return self.notice("bad", &format!("Not saved. {}.", bad.join(". ")));
-                }
-                let path = host_cfg_path();
-                let wrote = path
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|_| std::fs::write(&path, cfg.to_cfg()))
-                    .map_err(|e| format!("cannot write {}: {e}", path.display()));
-                if let Err(e) = wrote {
-                    return self.notice("bad", &e);
-                }
-                if field(msg, "start").as_deref() == Some("true") {
-                    let me = self.clone();
-                    std::thread::spawn(move || {
-                        match me.host_start(&cfg, &path) {
-                            Ok(t) => me.notice("ok", &t),
-                            Err(e) => me.notice("bad", &e),
-                        }
-                        let _ = me.refresh.send(());
-                    });
-                } else {
-                    self.notice("ok", &format!("Saved to {}.", path.display()));
-                    let _ = self.refresh.send(());
-                }
+                let me = self.clone();
+                let msg = msg.to_string();
+                std::thread::spawn(move || me.host_save(&msg));
             }
             "audio_devices" => {
                 let me = self.clone();
@@ -1353,6 +1338,8 @@ impl Host {
                     .map(|p| crate::runtime::detect(&p, None).map(|(_, root, _)| root).unwrap_or_else(|_| p.parent().map(std::path::Path::to_path_buf).unwrap_or_default())),
                     "game" => pick_file("GTA VI\0game_scarlett_master.exe\0Programs\0*.exe\0\0", "Pick game_scarlett_master.exe"),
                     "resources" => pick_folder("Pick the resources folder (the one with a folder per resource)"),
+                    "mapping-folder" => pick_folder("Pick the folder created by Export game"),
+                    "mapping-kit" => pick_folder("Pick the folder containing the GTA6 Mapper kit"),
                     _ => None,
                 };
                 if let Some(p) = picked {
@@ -1711,26 +1698,45 @@ impl Host {
             let name = profile_name(&ctx);
             let label = server_label.as_deref().unwrap_or(&addr);
             let mut log = vec![format!("Connecting to {addr}"), format!("Profile: {name}")];
-            me.join_progress("Preparing client", "Checking client files beside vimp.exe…", 0.12, &log);
-            me.notice("info", &format!("Starting the game on {addr} as {name}..."));
-            log.push("Starting vimp play…".into());
-            me.join_progress("Installing mods", &format!("Joining {label}"), 0.28, &log);
+            me.join_progress("Connecting", &format!("Checking {label}…"), 0.06, &log);
             let out = Command::new(std::env::current_exe().unwrap_or_else(|_| exe_dir().join("vimp.exe")))
-                .args(["play", &addr, "--name", &name])
+                .args(["play", &addr, "--name", &name, "--join-progress"])
                 .args(password.iter().flat_map(|p| ["--password".to_string(), p.clone()]))
                 .args(PLAY_OPTIONS.iter().filter_map(|(k, f)| ctx.get(k).map(|v| [f.to_string(), v])).flatten())
                 .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
                 .creation_flags(CREATE_NO_WINDOW)
-                .output();
+                .spawn()
+                .and_then(|mut child| {
+                    let mut stderr = child.stderr.take().unwrap();
+                    let errors = std::thread::spawn(move || {
+                        let mut text = String::new();
+                        let _ = stderr.read_to_string(&mut text);
+                        text
+                    });
+                    for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+                        let Some(event) = line.strip_prefix("VIMP_JOIN\t") else { continue };
+                        let mut fields = event.splitn(3, '\t');
+                        let (Some(percent), Some(step), Some(detail)) = (fields.next(), fields.next(), fields.next()) else { continue };
+                        let Ok(percent) = percent.parse::<u8>() else { continue };
+                        if !step.starts_with("Downloading") && log.last().is_none_or(|last| last != detail) {
+                            log.push(detail.into());
+                        }
+                        me.join_progress(step, detail, f64::from(percent) / 100.0, &log);
+                    }
+                    let status = child.wait();
+                    let error = errors.join().unwrap_or_default();
+                    status.map(|status| (status, error))
+                });
             match out {
-                Ok(o) if o.status.success() => {
+                Ok((status, _)) if status.success() => {
                     log.push("Game process started".into());
                     me.join_progress("Starting game", "The in-game load screen takes over from here.", 0.96, &log);
                     me.notice("ok", "The game is starting: it takes a minute or two to reach the street.");
                     me.eval("window.vimp.join&&window.vimp.join({active:false})".into());
                 }
-                Ok(o) => {
-                    let err = String::from_utf8_lossy(&o.stderr);
+                Ok((_, err)) => {
                     let err = err.trim().trim_start_matches("vimp: ");
                     me.notice("bad", if err.is_empty() { "vimp play failed" } else { err });
                 }
@@ -1738,6 +1744,66 @@ impl Host {
             }
             let _ = me.refresh.send(());
         });
+    }
+
+    fn host_save(&self, msg: &str) {
+        let mut ctx = Ctx::load();
+        let (mut cfg, bad) = host_cfg_from(msg, host_cfg(&ctx));
+        if !bad.is_empty() {
+            return self.notice("bad", &format!("Not saved. {}.", bad.join(". ")));
+        }
+        let path = host_cfg_path();
+        let selected = field(msg, "mappingKit");
+        let kit = selected.clone().or_else(|| ctx.get("host_mapping_kit")).unwrap_or_default();
+        let configured = ctx.get(vimp_proto::mapping::MAP_LOADER.client_key)
+            .zip(ctx.get(vimp_proto::mapping::VICE_HOOK.client_key))
+            .map(|(loader, vicehook)| hostcfg::MappingKit {
+                loader: PathBuf::from(loader),
+                vicehook: PathBuf::from(vicehook),
+                runtime: ctx.get("mapping_runtime").map(PathBuf::from),
+            });
+        let dependencies = match cfg.prepare_mapping(&path, kit.trim(), configured) {
+            Ok(dependencies) => dependencies,
+            Err(e) => {
+                self.eval(format!("window.vimp.mappingError&&window.vimp.mappingError({})", jstr(&e)));
+                return;
+            }
+        };
+        let changed_kit = selected.as_deref().map(str::trim).filter(|selected| {
+            ctx.get("host_mapping_kit").as_deref().unwrap_or_default() != *selected
+        });
+        if let Some(selected) = changed_kit {
+            if selected.is_empty() {
+                ctx.cfg.remove("vimp", "host_mapping_kit");
+            } else {
+                ctx.cfg.set("vimp", "host_mapping_kit", selected);
+            }
+        }
+        let save_local = changed_kit.is_some() || dependencies.is_some();
+        if let Some(dependencies) = dependencies {
+            ctx.cfg.set("vimp", "mapping_loader", &dependencies.loader.display().to_string());
+            ctx.cfg.set("vimp", "mapping_vicehook", &dependencies.vicehook.display().to_string());
+            if let Some(runtime) = dependencies.runtime {
+                ctx.cfg.set("vimp", "mapping_runtime", &runtime.display().to_string());
+            }
+        }
+        let wrote = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::write(&path, cfg.to_cfg()))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()));
+        if let Err(e) = wrote.and_then(|_| if save_local { ctx.save() } else { Ok(()) }) {
+            return self.notice("bad", &e);
+        }
+        if field(msg, "start").as_deref() == Some("true") {
+            match self.host_start(&cfg, &path) {
+                Ok(t) => self.notice("ok", &t),
+                Err(e) => self.notice("bad", &e),
+            }
+        } else {
+            self.notice("ok", &format!("Saved to {}.", path.display()));
+        }
+        let _ = self.refresh.send(());
     }
 
     /// Starts vimp-server with the Host server screen's server.cfg (stopping the one we started before).

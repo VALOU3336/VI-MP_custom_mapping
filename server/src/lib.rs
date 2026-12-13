@@ -14,6 +14,7 @@ pub mod deferral;
 pub mod entities;
 pub mod drops;
 pub mod http;
+pub mod mapping;
 pub mod ident;
 pub mod luaval;
 pub mod manager;
@@ -107,6 +108,8 @@ pub struct Config {
     pub spawn: Option<[f32; 4]>,
     /// sv_password: players must send it in their HELLO to join. None or empty: anyone joins.
     pub password: Option<String>,
+    /// The publication required at admission, when a server mapping is configured.
+    pub mapping: Option<vimp_proto::mapping::Revision>,
     /// vimp_pvp: who may hurt whom (`pvp`).
     pub pvp: pvp::Rule,
     /// vimp_jacking: a player may take a seat from another player (blob::SEAT_REQUEST_JACK). Off: such a request
@@ -171,6 +174,7 @@ impl Default for Config {
             name: "VI:MP".into(),
             spawn: None,
             password: None,
+            mapping: None,
             pvp: pvp::Rule::default(),
             jacking: true,
             weapon_drops: true,
@@ -863,6 +867,7 @@ impl Core {
                 max: self.cfg.max.min(255) as u8,
                 spawn: self.cfg.spawn,
                 locked: self.cfg.locked(),
+                mapping: self.cfg.mapping,
             };
             self.out.push((from, info.encode()));
             return;
@@ -871,6 +876,10 @@ impl Core {
             if v != VERSION && !self.by_addr.contains_key(&from) {
                 let reason = format!("protocol {v}, server speaks {VERSION}: update vimp.asi");
                 self.send(from, &Msg::Refuse { reason });
+                return;
+            }
+            if Msg::hello_mapping(b) != self.cfg.mapping {
+                self.send(from, &Msg::Refuse { reason: "Server mapping differs. Rejoin using the updated VI:MP launcher and client.".into() });
                 return;
             }
         }

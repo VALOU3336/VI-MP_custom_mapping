@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 vimp-proto = { path = "../proto" }
+serde_json = "1"
 # The resources' server scripts: Lua 5.4 (FiveM's lua54), built from source (vendored).
 mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
 

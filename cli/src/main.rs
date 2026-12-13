@@ -18,6 +18,7 @@ mod audio;
 mod client_digest;
 mod hostcfg;
 mod ini;
+mod mapping;
 mod masterlist;
 mod modguard;
 mod runtime;
@@ -96,6 +97,7 @@ play options:
   --no-skip-intro      keep the game's startup logos and intro movies (default: skipped with the game's
                        -skipToIIS, larp and its forks; `vimp config skip_intro off` keeps them every time)
   --dry-run            print what would start, start nothing
+  --prepare-mapping    download and verify the server's mapping without starting the game
   -- ARGS              more arguments for the layer's `run` (e.g. --stream-budget 4096); a second `--`
                        starts the game's own
 Ray tracing: larp always uses the host's on NVIDIA; there is no switch.
@@ -335,7 +337,7 @@ fn missing_source(name: &str) -> String {
 /// Puts ViceHook.dll and vimp.asi into the layer's mods when they are missing or another version (and vimp.ini
 /// once), and ViceHook's loader beside its program if it needs one. With `strict` (before starting the game), a
 /// running game that holds an old copy is an error: the new game would load the old one.
-fn install_parts(ctx: &Ctx, rt: &Runtime, strict: bool) -> Result<Vec<(&'static str, Part)>, String> {
+fn install_parts(ctx: &Ctx, rt: &Runtime, strict: bool, mapping_hook: Option<&[u8]>) -> Result<Vec<(&'static str, Part)>, String> {
     // Refuse a foreign loader before copying anything, so a refused install leaves the layer as it was.
     let lp = loader_path(rt);
     if rt.loader && lp.is_file() && !is_our_loader(&lp) {
@@ -350,6 +352,11 @@ fn install_parts(ctx: &Ctx, rt: &Runtime, strict: bool) -> Result<Vec<(&'static 
     std::fs::create_dir_all(&mods).map_err(|e| format!("cannot make {}: {e}", mods.display()))?;
     let mut parts = Vec::new();
     for (name, src, dst) in client_targets(ctx, rt) {
+        if let Some(hook) = mapping_hook.filter(|_| name == "ViceHook.dll") {
+            mapping::publish(&dst, hook)?;
+            parts.push((name, Part::Copied));
+            continue;
+        }
         let part = match src {
             Some(src) => {
                 if let Some(key) = client_digest::tracked_key(name) {
@@ -391,8 +398,8 @@ fn install_parts(ctx: &Ctx, rt: &Runtime, strict: bool) -> Result<Vec<(&'static 
 }
 
 /// install_parts() as lines for people.
-fn install(ctx: &Ctx, rt: &Runtime, strict: bool) -> Result<Vec<String>, String> {
-    Ok(install_parts(ctx, rt, strict)?
+fn install(ctx: &Ctx, rt: &Runtime, strict: bool, mapping_hook: Option<&[u8]>) -> Result<Vec<String>, String> {
+    Ok(install_parts(ctx, rt, strict, mapping_hook)?
         .into_iter()
         .map(|(name, part)| match part {
             Part::Same => format!("{name}: up to date"),
@@ -549,7 +556,7 @@ fn cmd_install(ctx: &Ctx, a: &mut Args) -> ExitCode {
         Err(e) => return fail(e),
     };
     a.done();
-    match install(ctx, &rt, false) {
+    match install(ctx, &rt, false, None) {
         Ok(notes) => {
             println!("VI:MP in {} ({})", rt.mods.display(), rt.label());
             notes.iter().for_each(|n| println!("  {n}"));
@@ -663,17 +670,20 @@ fn ask(addrs: &[SocketAddr], timeout: Duration) -> BTreeMap<SocketAddr, (ServerI
     let _ = sock.set_read_timeout(Some(Duration::from_millis(20)));
     let start = Instant::now();
     let mut next_send = start;
+    let mut stamps = Vec::new();
     let mut buf = [0u8; 512];
     while start.elapsed() < timeout && got.len() < addrs.len() {
         // Ask again every 300 ms, in case a datagram was lost.
         if Instant::now() >= next_send {
+            let t = now_ms();
+            stamps.push(t);
             for a in addrs.iter().filter(|a| !got.contains_key(*a)) {
-                let _ = sock.send_to(&info_request(now_ms()), a);
+                let _ = sock.send_to(&info_request(t), a);
             }
             next_send += Duration::from_millis(300);
         }
         if let Ok((n, from)) = sock.recv_from(&mut buf) {
-            if let Some(info) = ServerInfo::decode(&buf[..n]) {
+            if let Some(info) = ServerInfo::decode(&buf[..n]).filter(|i| addrs.contains(&from) && stamps.contains(&i.t)) {
                 let rtt = now_ms().saturating_sub(info.t);
                 got.entry(from).or_insert((info, rtt));
             }
@@ -846,12 +856,20 @@ fn quote(s: &str) -> String {
     format!("\"{s}\"")
 }
 
+fn play_progress(machine: bool, percent: u8, step: &str, detail: &str) {
+    if machine {
+        println!("VIMP_JOIN\t{percent}\t{step}\t{detail}");
+    } else {
+        println!("  {step}: {detail}");
+    }
+}
+
 fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     // The flags, by the layers' common names (RESOLUTION...); each becomes the layer's own variable below.
     let mut flags: Vec<(String, String)> = Vec::new();
     let mut put = |k: &str, v: String| flags.push((k.to_string(), v));
     let mut set: Vec<(String, String)> = Vec::new();
-    let rt = match ctx.runtime(a.opt("--larp"), a.opt("--runtime")) {
+    let mut rt = match ctx.runtime(a.opt("--larp"), a.opt("--runtime")) {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
@@ -859,11 +877,14 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     let name = a.opt("--name").or_else(|| ctx.get("name")).or_else(|| std::env::var("COMPUTERNAME").ok());
     let story = a.flag("--story");
     let freeroam = a.flag("--freeroam") || !story;
-    let console = a.opt("--console").unwrap_or_else(|| ctx.get("console").unwrap_or_else(|| "x".into()));
+    let console = a.opt("--console").or_else(|| ctx.get("console"));
     // One log per player: a second game on this PC must not fight the first one for it.
-    let log = a.opt("--log").map(PathBuf::from).unwrap_or_else(|| rt.root.join(format!("vimp-play-{}.log", file_word(name.as_deref()))));
+    let log_override = a.opt("--log").map(PathBuf::from);
     let wait = a.flag("--wait");
     let dry = a.flag("--dry-run");
+    let prepare_mapping = a.flag("--prepare-mapping");
+    let structured = a.flag("--join-progress");
+    let progress = |percent, step: &str, detail: &str| play_progress(structured, percent, step, detail);
     let no_install = a.flag("--no-install");
     let keep_save = a.flag("--save");
     let fresh = a.flag("--fresh") || (freeroam && !keep_save);
@@ -923,13 +944,59 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     if skip_intro && rt.family == Family::Larp {
         extra = runtime::with_skip_intro(extra);
     }
-    let server = server_address(ctx, a.next());
+    let mut server = server_address(ctx, a.next());
     a.done();
+    if dry && prepare_mapping {
+        return fail("use --dry-run or --prepare-mapping for a single play command");
+    }
 
-    let game = match game_exe(ctx, &rt, game) {
+    let mut game = match game_exe(ctx, &rt, game) {
         Ok(g) => g,
         Err(e) => return fail(e),
     };
+    let (mut probe, mut mapping) = (None, None);
+    if !dry {
+        progress(8, "Connecting", "Checking the server and its mapping requirements");
+        if let Some(addr) = resolve(&server) {
+            probe = ask(&[addr], Duration::from_millis(800)).remove(&addr);
+            if let Some(revision) = probe.as_ref().and_then(|(info, _)| info.mapping) {
+                if no_install && !prepare_mapping {
+                    return fail("--no-install cannot load the private mods folder for a mapped server");
+                }
+                let password = vimp.iter().rev().find(|(k, _)| k == "VIMP_PASSWORD").map(|(_, p)| p.clone())
+                    .or_else(|| std::env::var("VIMP_PASSWORD").ok())
+                    .or_else(|| Ini::load(&rt.mods.join("vimp.ini")).get("vimp", "password")).unwrap_or_default();
+                if password.len() > vimp_proto::MAX_PASSWORD {
+                    return fail("server passwords can be at most 64 bytes");
+                }
+                let prepared = match mapping::prepare(ctx, &rt, &game, addr, revision, &password, progress) {
+                    Ok(prepared) => prepared,
+                    Err(e) => return fail(e),
+                };
+                if prepare_mapping {
+                    println!("mapping {} ready at {}", vimp_proto::mapping::hex(&revision), prepared.placements.display());
+                    return ExitCode::SUCCESS;
+                }
+                if !ctx.asi().is_some_and(|asi| runtime::file_has(&asi, "VIMP_MAPPING_REVISION")) {
+                    return fail("server mappings need the updated vimp.asi. Build or install it alongside this launcher");
+                }
+                if !password.is_empty() {
+                    vimp.push(("VIMP_PASSWORD".into(), password));
+                }
+                rt = prepared.runtime.clone();
+                game = prepared.game.clone();
+                server = addr.to_string();
+                mapping = Some(prepared);
+            }
+        }
+        if prepare_mapping {
+            return fail(if probe.is_some() { "this server does not publish a mapping" } else { "the server did not answer the mapping check" });
+        }
+    }
+    let log = log_override.unwrap_or_else(|| {
+        let folder = mapping.as_ref().and_then(|_| rt.mods.parent()).unwrap_or(&rt.root);
+        folder.join(format!("vimp-play-{}.log", file_word(name.as_deref())))
+    });
 
     // The environment: what we were given (a launcher's LARP_*), then the flags, then VI:MP's. The common names
     // (DATA_DIR...) become the layer's (LARP_DATA_DIR, DARNER_DATA_DIR, VICTORY_DATA_DIR); a flag the layer has
@@ -985,7 +1052,12 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         let from = data_var.as_ref().and_then(|v| env.get(v).cloned().or_else(|| inherited(v))).unwrap_or_default();
         match data_var {
             Some(var) if !from.is_empty() => {
-                let to = rt.vimp_data(&file_word(name.as_deref()));
+                let who = file_word(name.as_deref());
+                let to = if mapping.is_some() {
+                    rt.mods.parent().unwrap().join("profiles").join(who).join("data")
+                } else {
+                    rt.vimp_data(&who)
+                };
                 if !dry {
                     if let Err(e) = fresh_data(Path::new(&from), &to) {
                         return fail(e);
@@ -1031,8 +1103,18 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     for (k, v) in vimp {
         env.insert(k, v);
     }
+    if let Some(mapping) = &mapping {
+        env.insert("VIMP_SERVER".into(), server.clone());
+        env.insert("VIMP_MAPPING_REVISION".into(), vimp_proto::mapping::hex(&mapping.revision));
+        env.insert("MAPPER_PLACEMENTS".into(), mapping.placements.display().to_string());
+        env.insert("LARP_LEVELS_RPF_OVERRIDE".into(), String::new());
+        env.insert("LARP_LEVELS_RPF_PATCH".into(), mapping.facades.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
+        env.insert("LARP_MODS_DIR".into(), rt.mods.display().to_string());
+        env.insert("LARP_NO_MODS".into(), String::new());
+    }
 
-    let (larp_exe, args) = rt.command_line(&game, &console, &extra);
+    let console = console.as_deref().unwrap_or(if mapping.is_some() { "s" } else { "x" });
+    let (larp_exe, args) = rt.command_line(&game, console, &extra);
     let what = rt.family.word();
 
     println!(
@@ -1063,15 +1145,27 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
     };
     if owned {
-        match guard.prepare(&client_wants(ctx, &rt, &guard), me, &modguard::alive) {
+        progress(79, "Installing mods", "Preparing the game client's mods for this session");
+        let mut wants = client_wants(ctx, &rt, &guard);
+        let loader = rt.mods.join("MapLoader.asi");
+        if mapping.is_some() {
+            wants.push(modguard::Want { dst: loader.clone(), existing_is_ours: true });
+        }
+        match guard.prepare(&wants, me, &modguard::alive) {
             Ok(r) => r.lines().iter().for_each(|l| println!("  left by an earlier game: {l}")),
             Err(e) => return fail(e),
         }
         #[cfg(windows)]
         ctrl::arm(guard.manifest.clone(), me);
-        match install(ctx, &rt, true) {
+        match install(ctx, &rt, true, mapping.as_ref().map(|m| m.vicehook.as_slice())) {
             Ok(notes) => notes.iter().for_each(|n| println!("  {n}")),
             Err(e) => {
+                give_back("not started");
+                return fail(e);
+            }
+        }
+        if let Some(mapping) = &mapping {
+            if let Err(e) = mapping::publish(&loader, &mapping.loader) {
                 give_back("not started");
                 return fail(e);
             }
@@ -1079,11 +1173,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
     } else {
         mods_cleanup().iter().for_each(|l| println!("  left by an earlier game: {l}"));
     }
-    if let Some(sa) = resolve(&server) {
-        match ask(&[sa], Duration::from_millis(800)).get(&sa) {
-            Some((i, rtt)) => println!("  {}: {}/{} players, {rtt} ms", i.name, i.players, i.max),
-            None => println!("  {server} does not answer yet; the game keeps trying"),
-        }
+    match probe {
+        Some((i, rtt)) => println!("  {}: {}/{} players, {rtt} ms", i.name, i.players, i.max),
+        None => println!("  {server} does not answer yet; the game keeps trying"),
     }
 
     // larp's output: the log, opened here so that one another game holds gives way to the next free name.
@@ -1114,6 +1206,7 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
             c.env(k, v);
         }
     }
+    progress(90, "Starting game", "Launching the game with the prepared client");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1795,23 +1888,23 @@ mod tests {
         assert!(!larp.loader);
 
         assert_eq!(client_state(&ctx, &larp)[0], ("ViceHook.dll", "missing", true));
-        let parts = install_parts(&ctx, &larp, true).unwrap();
+        let parts = install_parts(&ctx, &larp, true, None).unwrap();
         assert_eq!(parts, vec![("ViceHook.dll", Part::Copied), ("vimp.asi", Part::Copied)]);
         assert_eq!(std::fs::read(mods.join("ViceHook.dll")).unwrap(), b"vicehook 2");
-        assert_eq!(install_parts(&ctx, &larp, true).unwrap()[0], ("ViceHook.dll", Part::Same));
+        assert_eq!(install_parts(&ctx, &larp, true, None).unwrap()[0], ("ViceHook.dll", Part::Same));
 
         // Another version in mods: replaced.
         std::fs::write(mods.join("ViceHook.dll"), b"vicehook 1").unwrap();
         assert_eq!(client_state(&ctx, &larp)[0], ("ViceHook.dll", "other version", true));
-        assert_eq!(install_parts(&ctx, &larp, true).unwrap()[0], ("ViceHook.dll", Part::Copied));
+        assert_eq!(install_parts(&ctx, &larp, true, None).unwrap()[0], ("ViceHook.dll", Part::Copied));
         assert_eq!(client_state(&ctx, &larp)[0], ("ViceHook.dll", "ready", true));
 
         // None beside vimp.exe: the installed one stays; with none at all, a clear error.
         std::fs::remove_file(src.join("ViceHook.dll")).unwrap();
-        assert_eq!(install_parts(&ctx, &larp, true).unwrap()[0], ("ViceHook.dll", Part::Kept));
+        assert_eq!(install_parts(&ctx, &larp, true, None).unwrap()[0], ("ViceHook.dll", Part::Kept));
         std::fs::remove_file(mods.join("ViceHook.dll")).unwrap();
         assert_eq!(client_state(&ctx, &larp)[0], ("ViceHook.dll", "missing", false));
-        assert!(install_parts(&ctx, &larp, true).unwrap_err().starts_with("ViceHook.dll is missing"));
+        assert!(install_parts(&ctx, &larp, true, None).unwrap_err().starts_with("ViceHook.dll is missing"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

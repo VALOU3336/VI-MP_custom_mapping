@@ -2,12 +2,16 @@
 //! `/players.json` and `/dynamic.json`, on the TCP port of the same number as the game's UDP port.
 //! Server lists, launchers and bots written for FiveM read these.
 //!
-//! Std only and polled from the server's one thread: a request is answered and closed at once.
+//! Bounded HTTP workers keep asset transfers off the gameplay thread.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::time::Duration;
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::time::{Duration, Instant};
+use crate::mapping::Publication;
 
+const MAX_CONNECTIONS: usize = 16;
+const MAX_REQUEST: usize = 4096;
 /// What the answers are made of, taken from the server when a request comes.
 #[derive(Debug, Default, Clone)]
 pub struct Info {
@@ -90,41 +94,95 @@ impl Info {
 
 pub struct Http {
     listener: TcpListener,
+    active: Arc<AtomicUsize>,
+    mapping: Option<Arc<Publication>>,
+}
+
+struct RequestSlot(Arc<AtomicUsize>);
+
+impl Drop for RequestSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Http {
-    pub fn bind(addr: &str) -> std::io::Result<Http> {
+    pub fn bind(addr: &str, mapping: Option<Arc<Publication>>) -> std::io::Result<Http> {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
-        Ok(Http { listener })
+        Ok(Http { listener, active: Arc::new(AtomicUsize::new(0)), mapping })
     }
 
     /// Answers the requests that are waiting (a few at most, so a flood cannot hold the game's tick).
     pub fn poll(&self, info: impl Fn() -> Info) {
         for _ in 0..4 {
-            let Ok((mut s, _)) = self.listener.accept() else { return };
-            let _ = s.set_nonblocking(false);
-            let _ = s.set_read_timeout(Some(Duration::from_millis(30)));
-            let _ = s.set_write_timeout(Some(Duration::from_millis(30)));
-            let mut buf = [0u8; 1024];
-            let n = s.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let mut first = req.lines().next().unwrap_or("").split_whitespace();
-            let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
-            let body = if method == "GET" { info().respond(path) } else { None };
-            let (status, body) = match body {
-                Some(b) => ("200 OK", b),
-                None => ("404 Not Found", "{\"error\":\"not found\"}".to_string()),
-            };
-            let _ = s.write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
+            if self.active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+                return;
+            }
+            let Ok((stream, _)) = self.listener.accept() else { return };
+            self.active.fetch_add(1, Ordering::Relaxed);
+            let slot = RequestSlot(self.active.clone());
+            let (info, mapping) = (info(), self.mapping.clone());
+            let _ = std::thread::Builder::new().name("vimp-http".into()).spawn(move || {
+                let _slot = slot;
+                let _ = respond(stream, &info, mapping.as_deref());
+            });
         }
     }
+}
+
+fn respond(mut stream: TcpStream, info: &Info, mapping: Option<&Publication>) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    let read_deadline = Instant::now() + Duration::from_secs(2);
+    let mut buffer = [0; MAX_REQUEST];
+    let mut used = 0;
+    while !buffer[..used].windows(4).any(|w| w == b"\r\n\r\n") {
+        let remaining = read_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || used == buffer.len() {
+            return Ok(());
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        let n = stream.read(&mut buffer[used..])?;
+        if n == 0 {
+            return Ok(());
+        }
+        used += n;
+    }
+    let Ok(req) = std::str::from_utf8(&buffer[..used]) else { return Ok(()) };
+    let mut lines = req.lines();
+    let mut first = lines.next().unwrap_or("").split_whitespace();
+    let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
+    let mut cors = "";
+    let json;
+    let (status, content_type, body): (&str, &str, &[u8]) = if method == "GET" && path.starts_with(vimp_proto::mapping::HTTP_ROOT) {
+        let password = lines.take_while(|line| !line.is_empty()).filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case("X-Vimp-Password")).map(|(_, value)| value.trim());
+        mapping.map_or(("404 Not Found", "text/plain", b"No mapping configured".as_slice()), |m| m.respond(path, password))
+    } else {
+        cors = "Access-Control-Allow-Origin: *\r\n";
+        json = (method == "GET").then(|| info.respond(path)).flatten();
+        match json.as_deref() {
+            Some(body) => ("200 OK", "application/json; charset=utf-8", body.as_bytes()),
+            None => ("404 Not Found", "application/json; charset=utf-8", b"{\"error\":\"not found\"}"),
+        }
+    };
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{cors}Connection: close\r\n\r\n", body.len())?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut remaining = body;
+    while !remaining.is_empty() {
+        let time = deadline.saturating_duration_since(Instant::now());
+        if time.is_zero() {
+            break;
+        }
+        stream.set_write_timeout(Some(time.min(Duration::from_secs(5))))?;
+        let n = stream.write(&remaining[..remaining.len().min(64 * 1024)])?;
+        if n == 0 {
+            break;
+        }
+        remaining = &remaining[n..];
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -157,7 +215,7 @@ mod tests {
 
     #[test]
     fn over_a_socket() {
-        let h = Http::bind("127.0.0.1:0").unwrap();
+        let h = Http::bind("127.0.0.1:0", None).unwrap();
         let addr = h.listener.local_addr().unwrap();
         let t = std::thread::spawn(move || {
             let mut s = std::net::TcpStream::connect(addr).unwrap();
