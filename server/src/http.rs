@@ -817,8 +817,12 @@ fn answer(p: Pending, info_now: &mut Option<Info>, info: &impl Fn() -> Info) {
             return send_file(s, file, "application/octet-stream");
         }
         if let Some(hex) = bare.strip_prefix("/vimp/stream/") {
-            let file = sha256::from_hex(hex).and_then(|h| info_now.get_or_insert_with(info).stream.by_hash.get(&h).cloned());
-            return send_disk_file(s, file);
+            let stream = &info_now.get_or_insert_with(info).stream;
+            let hash = sha256::from_hex(hex);
+            if let Some(made) = hash.and_then(|h| stream.made.get(&h)) {
+                return send_file(s, Some(made.clone()), "application/octet-stream");
+            }
+            return send_disk_file(s, hash.and_then(|h| stream.by_hash.get(&h).cloned()));
         }
         // Its pictures are as public as info.json: a list shows a locked server's too.
         if bare == "/icon.png" || bare == "/banner.png" {

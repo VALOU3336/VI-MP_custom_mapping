@@ -39,6 +39,7 @@ pub mod spatial;
 pub mod resources;
 pub mod script;
 pub mod stream;
+pub mod vehicle_list;
 pub mod sync;
 pub mod traffic;
 mod trains;

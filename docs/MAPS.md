@@ -151,6 +151,20 @@ reads: tried in game with the archetype added to a copy of one of the game's own
 `addon`), the model is made; with the archetype in a `ztyp` of a new name in `addon`, the game did not know it. A file named as extraction tools name it for no platform
 (`bench.#dr`, `props.#typ`) goes out under the game's name (`bench.zdr`, `props.ztyp`).
 
+### Vehicles with a model of their own
+
+A vehicle that replaces none of the game's needs three things in the game's own formats: its fragments
+(`stream/addon/<model>.zft`, `_mid.zft`, `_hi.zft`), its metadata (`stream/addon/<model>_vehicleinfo.zmt` and the
+files it names), and its lines in the game's list of vehicles, `stream/vehiclecontent.zmt`. A car made for FiveM has
+to be converted first: its `.yft`, `.ytd` and `.meta` files are GTA V's.
+
+Every such resource carries a copy of the game's list with its own lines added, and the game reads only one. The
+server therefore makes one list of them (`server/src/vehicle_list.rs`): the first started resource's, with the
+metadata files and the vehicles the others add. Its log says
+`stream: vehiclecontent.zmt: one list from car_a, car_b (1 vehicle(s) added to the first)`; a list it cannot read
+is left out, with the reason. The players' launcher and game need nothing new for it, but the launcher has to keep
+the `addon` folder (0.3.10 and later).
+
 What is taken is every file type GTA VI has a store for, by the extension its own tables give (`proto/src/streamfile.rs`):
 
 | | Extensions |
