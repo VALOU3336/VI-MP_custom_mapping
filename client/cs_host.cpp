@@ -163,7 +163,7 @@ std::string boot(const std::wstring& fxr, const std::wstring& root) {
 
 HANDLE handleArg(const wchar_t* s) { return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(wcstoull(s, nullptr, 10))); }
 
-// Lets `who` and this user use a window station or a desktop, from a process as low as the box.
+// Lets `who` and this user use a desktop, from a process as low as the box.
 DWORD letUse(HANDLE object, PSID who, DWORD access) {
     PACL old = nullptr, made = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr, low = nullptr;
@@ -193,6 +193,38 @@ DWORD letUse(HANDLE object, PSID who, DWORD access) {
     return SetSecurityInfo(object, SE_WINDOW_OBJECT, LABEL_SECURITY_INFORMATION, nullptr, nullptr, nullptr, label);
 }
 
+// Lets the box use the window station without naming it there. The station is the sign-in's only hidden one: the
+// browsers (Edge, Chrome, WebView2) put their sandboxed audio process on it too. With an entry for one app container
+// in its list, Windows no longer counts the sign-in's own entry for a low process outside a container, so that audio
+// process could not start and every page on the PC was silent, ours too, until the player signed out. The entry for
+// every restricted package does the same for the box, and is on every station already. `who` is taken off, where
+// 0.3.9 left it.
+DWORD letUseStation(HWINSTA station, PSID who, DWORD access) {
+    PACL old = nullptr, made = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    DWORD e = GetSecurityInfo(station, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &old, nullptr, &sd);
+    if (e != ERROR_SUCCESS) return e;
+    HANDLE token = nullptr;
+    std::vector<uint8_t> user(1024);
+    DWORD got = 0;
+    PSID packages = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) ||
+        !GetTokenInformation(token, TokenUser, user.data(), static_cast<DWORD>(user.size()), &got) ||
+        !ConvertStringSidToSidW(L"S-1-15-2-2", &packages))  // ALL RESTRICTED APPLICATION PACKAGES
+        return GetLastError();
+    const PSID sids[] = {reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, packages, who};
+    EXPLICIT_ACCESSW ea[3]{};
+    for (int i = 0; i < 3; ++i) {
+        ea[i].grfAccessPermissions = access;
+        ea[i].grfAccessMode = sids[i] == who ? REVOKE_ACCESS : GRANT_ACCESS;
+        ea[i].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea[i].Trustee.ptstrName = static_cast<LPWSTR>(sids[i]);
+    }
+    e = SetEntriesInAclW(3, ea, old, &made);
+    if (e != ERROR_SUCCESS) return e;
+    return SetSecurityInfo(station, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, made, nullptr);
+}
+
 // Makes the desktop the box goes on (cs.cpp, desktopFor), says its name in the shared memory, and stays until the box
 // is on it.
 DWORD makeDesktop(cslink::Shared* s, HANDLE made, const wchar_t* sid, const wchar_t* name) {
@@ -201,8 +233,8 @@ DWORD makeDesktop(cslink::Shared* s, HANDLE made, const wchar_t* sid, const wcha
     // Only an administrator may name one: without a name it is this sign-in's, made once.
     const HWINSTA station = CreateWindowStationW(nullptr, 0, MAXIMUM_ALLOWED, nullptr);
     if (!station) return GetLastError();
-    DWORD e = letUse(station, who, READ_CONTROL | WINSTA_ENUMDESKTOPS | WINSTA_READATTRIBUTES | WINSTA_ACCESSGLOBALATOMS |
-                                       WINSTA_ENUMERATE | WINSTA_READSCREEN);
+    DWORD e = letUseStation(station, who, READ_CONTROL | WINSTA_ENUMDESKTOPS | WINSTA_READATTRIBUTES | WINSTA_ACCESSGLOBALATOMS |
+                                              WINSTA_ENUMERATE | WINSTA_READSCREEN);
     if (e != ERROR_SUCCESS) return e;
     wchar_t full[MAX_PATH] = {};
     DWORD got = 0;

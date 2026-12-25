@@ -74,6 +74,30 @@ struct Bait {
     }
 };
 
+// Whether the sign-in's hidden window station names one app container. The browsers' sandboxed audio process cannot
+// start on it then, and every page on the PC is silent (cs_host.cpp, letUseStation).
+bool stationNamesAContainer() {
+    const HWINSTA station = CreateWindowStationW(nullptr, 0, READ_CONTROL, nullptr);
+    if (!station) return true;
+    std::vector<uint8_t> sd(65536);
+    SECURITY_INFORMATION what = DACL_SECURITY_INFORMATION;
+    DWORD need = 0;
+    PACL acl = nullptr;
+    BOOL there = FALSE, byDefault = FALSE;
+    bool names = !GetUserObjectSecurity(station, &what, sd.data(), static_cast<DWORD>(sd.size()), &need) ||
+                 !GetSecurityDescriptorDacl(sd.data(), &there, &acl, &byDefault) || !there || !acl;
+    for (DWORD i = 0; !names && i < acl->AceCount; ++i) {
+        ACCESS_ALLOWED_ACE* ace = nullptr;
+        if (!GetAce(acl, i, reinterpret_cast<void**>(&ace)) || ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE) continue;
+        const PSID sid = &ace->SidStart;
+        // S-1-15-2-1 and S-1-15-2-2 are every container; one of its own has seven more numbers.
+        names = GetSidIdentifierAuthority(sid)->Value[5] == 15 && *GetSidSubAuthorityCount(sid) > 2 &&
+                *GetSidSubAuthority(sid, 0) == SECURITY_APP_PACKAGE_BASE_RID;
+    }
+    CloseWindowStation(station);
+    return names;
+}
+
 void log(const std::string& line) { printf("      %s\n", line.c_str()); }
 
 }
@@ -98,11 +122,12 @@ int main(int argc, char** argv) {
     env.print = print;
     env.error = error;
     env.log = log;
-    if (argc > 2) env.dotnet = std::filesystem::absolute(argv[2]).string();
+    if (argc > 2) env.dotnet = std::filesystem::absolute(argv[2]).string() + "\\";  // as vimp.asi gives it
     std::string why;
     ULONGLONG t0 = GetTickCount64();
     const bool ok = cs::init((here / "cs").string() + "\\", env, why);
     check(ok, ok ? ".NET " + cs::version() + " runs in the box, up in " + std::to_string(GetTickCount64() - t0) + " ms" : why);
+    check(!stationNamesAContainer(), "the browsers' sound is left alone");
     if (!ok) return 1;
 
     // BoxTest takes the file to steal from the resource's name.
