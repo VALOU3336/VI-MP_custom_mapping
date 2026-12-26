@@ -257,6 +257,11 @@ target_include_directories(vimp_stream PRIVATE "${VISE_VFS_DIR}" "${VISE_VFS_DIR
 target_compile_definitions(vimp_stream PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_features(vimp_stream PRIVATE cxx_std_20)
 target_compile_options(vimp_stream PRIVATE /W4 /permissive- /EHsc /utf-8)
+# texture_pools_test: texture_pools.h (a server's texture banks) against a made-up game image, no game.
+add_executable(texture_pools_test texture_pools_test.cpp)
+target_compile_definitions(texture_pools_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_features(texture_pools_test PRIVATE cxx_std_20)
+target_compile_options(texture_pools_test PRIVATE /W4 /permissive- /EHsc /utf-8)
 
 # wire_test: the C++ protocol (wire.h) against a real vimp-server, no game (see wire_test.cpp).
 add_executable(wire_test wire_test.cpp)

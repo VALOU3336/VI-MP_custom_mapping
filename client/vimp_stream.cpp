@@ -8,6 +8,9 @@
 // strPackfileManager::RegisterStreamingFile of game build 1.0.2.1, checked byte for byte before it is written. Any
 // other build, or no VIMP_STREAM_DIR, and nothing is hooked. Files found before the hook binds go in at the next
 // mount; what loads later is bound from vimp.asi's script fiber, which calls vimp_stream_sync every frame.
+//
+// Texture banks (.ttpf) are no type of those archives: the same fiber gives them to the game's own bank loader
+// (texture_pools.h).
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -27,11 +30,13 @@
 
 #include "stream_hook.hpp"
 #include "stream_index.hpp"
+#include "texture_pools.h"
 
 namespace {
 
 vise_vfs::StreamIndex* g_index = nullptr;
 vise_vfs::StreamHook* g_hook = nullptr;
+texture_pools::Pools g_pools;
 std::atomic<int> g_state{0};  // 0 nothing to do, 1 waiting for the game, 2 hooked, -1 failed
 std::atomic<uint64_t> g_frames{0};
 std::mutex g_logLock;
@@ -60,6 +65,8 @@ void onEvent(vise_vfs::StreamEventKind kind, const char* name, const char* detai
     } catch (...) {
     }
 }
+
+bool isTextureBank(const std::filesystem::path& p) { return _wcsicmp(p.extension().c_str(), L".ttpf") == 0; }
 
 std::wstring envW(const wchar_t* name) {
     wchar_t buf[1024];
@@ -130,7 +137,11 @@ void start() {
     logLine("stream: " + std::to_string(st.file_count) + " files (" + std::to_string(st.total_bytes / 1024) + " KB) in " +
             root.string() + (st.skipped_long_paths ? ", " + std::to_string(st.skipped_long_paths) + " with too long a path left out" : "") +
             (st.skipped_symlinks ? ", " + std::to_string(st.skipped_symlinks) + " links left out" : ""));
-    if (!st.file_count) return;
+    size_t banks = 0;
+    for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec) && isTextureBank(it->path())) banks += g_pools.add(it->path());
+    if (banks) logLine("textures: " + std::to_string(banks) + " bank(s) wait for the game");
+    if (!st.file_count && !banks) return;
     g_hook->register_addons_at_next_mount();
     g_state = 1;
     std::thread(watcher).detach();
@@ -144,6 +155,7 @@ extern "C" __declspec(dllexport) int vimp_stream_sync() {
     if (s != 2) return s;
     const uint64_t f = g_frames.fetch_add(1) + 1;
     if (f == 1 || f % 60 == 0) {
+        g_pools.tick(g_hook->game_base(), &logLine);
         const auto c = g_index->state_counts();
         if (c.pending > 0 || c.bound_to_raw > 0) {
             const auto r = g_hook->sync_pending_on_main_thread();
@@ -187,6 +199,11 @@ bool sameBytes(const std::filesystem::path& a, const std::filesystem::path& b) {
     return same;
 }
 
+std::string fileName(const std::filesystem::path& p) {
+    const auto u8 = p.filename().u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
 void addTo(std::string& list, const std::string& name) {
     if (list.size() > 300) return;
     list += (list.empty() ? "" : ", ") + name;
@@ -197,7 +214,8 @@ void addTo(std::string& list, const std::string& name) {
 // laid out the new revision in `dir`, UTF-8). Files of a name the game does not have yet go in as new entries, bound
 // and registered by vimp_stream_sync on the game's thread, as the ones found late at start are; a model of one is
 // made once its archetype is known. A file of a name already given with other bytes, and one the server no longer
-// streams, cannot be swapped under the game: they wait for the next join. Only with the hook on (2).
+// streams, cannot be swapped under the game: they wait for the next join. Texture banks go the same way: one of a new
+// name goes in, one the game took stays. Only with the hook on (2).
 // Writes "added<TAB>changed<TAB>removed<TAB>names of the new ones<TAB>names to join again for" into `out`.
 // Returns the number added, or -1 (no hook: the game started without streamed files or could not take them).
 extern "C" __declspec(dllexport) int vimp_stream_add(const char* dir, char* out, int outLen) {
@@ -208,12 +226,28 @@ extern "C" __declspec(dllexport) int vimp_stream_add(const char* dir, char* out,
         std::error_code ec;
         if (!std::filesystem::is_directory(root, ec)) return -1;
         const auto have = g_index->snapshot_entries();
+        const auto banks = g_pools.given();
         int added = 0, changed = 0, removed = 0;
         std::string addedNames, rejoinNames;
         std::vector<std::string> seen;
         for (std::filesystem::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
             if (!it->is_regular_file(ec)) continue;
             const auto rel = it->path().filename();
+            if (isTextureBank(it->path())) {
+                const std::string name = fileName(it->path());
+                seen.push_back(name);
+                if (g_pools.add(it->path())) {
+                    ++added;
+                    addTo(addedNames, name);
+                    continue;
+                }
+                for (const auto& b : banks)
+                    if (fileName(b) == name && !sameBytes(b, it->path())) {
+                        ++changed;
+                        addTo(rejoinNames, name);
+                    }
+                continue;
+            }
             std::string stem, ext;
             if (!vise_vfs::parse_stream_relative_path(rel, stem, ext) || vise_vfs::is_ignored_stream_file(stem, ext)) continue;
             const std::string name = stem + "." + ext;
@@ -234,8 +268,10 @@ extern "C" __declspec(dllexport) int vimp_stream_add(const char* dir, char* out,
                 addTo(addedNames, name);
             }
         }
-        for (const auto& e : have) {
-            const std::string name = e.stem + "." + e.ext;
+        std::vector<std::string> had;
+        for (const auto& e : have) had.push_back(e.stem + "." + e.ext);
+        for (const auto& b : banks) had.push_back(fileName(b));
+        for (const auto& name : had) {
             bool still = false;
             for (const auto& n : seen) still = still || n == name;
             if (!still) {

@@ -1116,4 +1116,13 @@ bool StreamHook::installed() const noexcept {
 #endif
 }
 
+// VI:MP: for the calls vimp_stream.cpp makes itself (texture_pools.h).
+uintptr_t StreamHook::game_base() const noexcept {
+#if VISE_VFS_STREAM_WIN64
+    return installed() ? g_stream_hook.game_base : 0u;
+#else
+    return 0u;
+#endif
+}
+
 } // namespace vise_vfs

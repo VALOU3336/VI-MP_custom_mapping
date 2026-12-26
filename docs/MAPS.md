@@ -160,6 +160,7 @@ What is taken is every file type GTA VI has a store for, by the extension its ow
 | Metadata | `zmt` `zdatb` `zldbmt` `zfc` `zlfc` |
 | Animation and movement | `zad` `zas` `zasd` `zascd` `zpm` `zpmd` `zmmd` `zrd` `zjd` `zfd` `zsmam` `mrf` |
 | Interface movies | `gfx` |
+| Texture banks | `ttpf` ([below](#texture-banks)) |
 
 Left out, and said in the server's log: game scripts (`zscript`; a server's scripts are its resources), nested
 archives (`.rpf`), the extensions the game names but cannot load (`zpl`, `znd`, `zsc`...), and anything else. Tested in
@@ -191,6 +192,28 @@ New models are only read while the game starts, so the files go before it opens:
 
 The launcher refuses to join, saying why, when the list holds a file it will not take (a type it does not know, a
 name that is not allowed, two files of one name): it never starts a game with part of a server's files.
+
+### Texture banks
+
+The game keeps the textures of clothes, vehicles and the world in banks (`data/ttdb/*.ttpf`), found by a 64-bit key, and
+not in its streaming archives. A `ttpf` in `stream/` is one more bank: once the game has opened its own,
+`vimp_stream.dll` gives it to the game's own bank loader (`client/texture_pools.h`), and `vimp_stream.log` says
+`textures: <file> added: 2 of 2 textures`, or why it was left out.
+
+- **Keys of its own.** A bank with a key of one of the game's banks is left out: no texture of the game is replaced.
+- **Aliases can be taken over.** The game has keys with no texture of their own, sent to the key of a texture that looks
+  the same. A bank that has such a key gives it a texture. Clothes need this: a garment is worn only if its colour key
+  is in the game's list of garment colours, and a key that is new to the game is not. Whatever else uses that alias shows
+  the bank's texture too, so pick one that nothing uses.
+- **Until the game closes.** The game cannot close a single bank: a changed or removed one is taken at the next join.
+- **Not a name like `shirts_2026_12.ttpf`.** The game reads a name whose last `_` is between two digits as a part of a bank
+  split by key (`ttdb_maps_0_7.ttpf`), so such a file is left out.
+- At most 4096 textures in a bank, its keys in rising order, and about 240 banks with the game's own.
+- **Players need a launcher that knows them.** An older one refuses to join a server that streams a `ttpf`, as with any
+  type it does not know, and says to update VI:MP.
+
+Tried in the game (VI:MP 0.3.9 with this added): a T-shirt and a sweater with pictures of their own, on the player and on
+a `vimp-bot` beside them. Not tried yet: a bank that comes while the game runs, and textures of vehicles or the world.
 
 ### Changing them while players are in
 

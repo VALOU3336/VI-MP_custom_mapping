@@ -6,6 +6,9 @@
 //! except its scripts. Left out: `zscript` (compiled game scripts: a server's scripts are its resources, which run
 //! in VI:MP's sandbox, not the game's script machine), the types the game names but has no store for (`zmf`, `zbd`,
 //! `zpd`, `zbs`, `zsd`, `zsc`, `zcs`, `zpl`, `znd`...), and nested archives (`rpf`).
+//!
+//! Taken too, though it is in neither table: `ttpf`, the game's texture banks, which have a loader of their own
+//! (client/texture_pools.h).
 
 /// Lower case, without the dot.
 pub const EXTENSIONS: &[&str] = &[
@@ -19,6 +22,8 @@ pub const EXTENSIONS: &[&str] = &[
     "zad", "zas", "zasd", "zascd", "zpm", "zpmd", "zmmd", "zrd", "zjd", "zfd", "zsmam", "mrf",
     // interface movies
     "gfx",
+    // texture banks
+    "ttpf",
 ];
 
 /// The longest path of a file under `stream/`, and the longest file name: the game's own path buffer is 250 bytes,
@@ -85,6 +90,7 @@ mod tests {
         assert!(path_allowed("cars/adder+hi.ztd"));
         assert!(path_allowed("anim@heists.zcd"));
         assert!(path_allowed("ui/hud.gfx"));
+        assert!(path_allowed("clothes/shirts.ttpf"));
         for bad in ["../x.zdr", "a/../x.zdr", "/x.zdr", "a//x.zdr", "x.dll", "x.asi", "x", ".zdr", "a\\b.zdr", "C:/x.zdr", "x.zdr.", "a b.zdr", "x.zscript", "x.zsc", "x.rpf", "pack.rpf/x.zdr."] {
             assert!(!path_allowed(bad), "{bad}");
         }

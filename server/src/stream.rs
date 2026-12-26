@@ -264,6 +264,7 @@ mod tests {
         std::fs::write(b.join("stream/wall.#dr"), b"RSC8wall").unwrap();
         std::fs::write(b.join("stream/logic.zscript"), b"RSC8code").unwrap();
         std::fs::write(b.join("stream/hud.gfx"), b"GFX*").unwrap();
+        std::fs::write(b.join("stream/shirts.ttpf"), b"RDS5").unwrap();
         let none = d.join("none");
         std::fs::create_dir_all(&none).unwrap();
         let res = vec![("plaza".to_string(), a.clone()), ("other".to_string(), b), ("none".to_string(), none)];
@@ -271,13 +272,13 @@ mod tests {
         let mut cache = HashCache::default();
         let i = StreamIndex::build(&res, Limits::default(), &mut cache, &mut log);
         let paths: Vec<_> = i.files.iter().map(|f| format!("{}/{}", f.resource, f.path)).collect();
-        assert_eq!(paths, vec!["plaza/props/bench.zdr", "plaza/props/bench.ztyp", "other/hud.gfx", "other/wall.zdr"]);
+        assert_eq!(paths, vec!["plaza/props/bench.zdr", "plaza/props/bench.ztyp", "other/hud.gfx", "other/shirts.ttpf", "other/wall.zdr"]);
         assert!(log.iter().any(|l| l.contains("logic.zscript") && l.contains("game scripts")));
         assert!(log.iter().any(|l| l.contains("run.exe")));
         assert!(log.iter().any(|l| l.contains("already streamed by plaza")));
         assert!(i.revision.is_some());
         assert!(i.list.contains("\"path\":\"props/bench.zdr\""));
-        assert_eq!(i.bytes(), 28);
+        assert_eq!(i.bytes(), 32);
         assert_eq!(i.by_hash[&sha256::sha256(b"RSC8bench")].1, 9);
         // The same files again: the same revision. A changed file: another.
         let again = StreamIndex::build(&res, Limits::default(), &mut cache, &mut Vec::new());

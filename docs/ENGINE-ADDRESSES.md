@@ -689,6 +689,43 @@ guard; a fault in a call turns it off for the session. When the plugin is unload
 ways it does not do to the people of its world, and how much a size above about 1.1 bends their knees (the game
 keeps the hips at one height whatever the size).
 
+## Texture banks (`client/texture_pools.h`)
+
+For a server's `ttpf` files (`docs/MAPS.md`): one more bank of textures, opened with the function the game itself uses
+for the banks of its content packs (`TILED_TEXTURE_FILE`). No script native does it. The calls are made by
+`vimp_stream.dll` on the game's script thread.
+
+Source: [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) (GPL-3.0),
+`source/src/characters/pool.inc`, commit 08614ed, for the loader, the search, the lock and the globals but the alias
+tables, which are from our reading of the search. Status: *checked* against the 1.0.2.1 exe (2026-12-26: the first
+bytes below, and that the loader, the search and the game's own caller use these globals) and *seen* in VI:MP 0.3.9 with
+this added (2026-12-26).
+
+| Name | RVA | Signature and notes | First bytes |
+|---|---|---|---|
+| `LOAD_TEXTURE_BANK` | `0x03BDD340` | `u8 (const char* path)`; opens the file with the device below and adds a bank; 0: refused. A file name whose last `_` is between two digits is read as `<part>_<mask>`: only the keys with `key & mask == part` are then found, and a part above its mask, or a mask that is not 2^n - 1, is an `int3`. So are a 256th bank and more than 65535 textures. None of these is given to it | `41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC 88` |
+| `FIND_TEXTURE` | `0x04F66AC0` | `void* (u64 key)`; 0: no bank has it. Uses the merged table while `TEXTURES_MERGED` is 1, else every bank and alias table | `41 57 41 56 41 55 41 54 56 57 55 53 80 3D 45 74 33 04 00` |
+| its alias part | `0x04F66B92` | in `FIND_TEXTURE`: reads the number of alias tables, and at `+0x15` (`4C 8D 0D 72 6B 33 04`) their array | `8B 05 88 93 33 04 48 85 C0` |
+| `LOCK_ENTER`, `LOCK_LEAVE` | `0x00004B40`, `0x04D9DAB0` | as above, on `TEXTURE_BANKS_LOCK` | `41 57 41 56 56 57 55 53 48 83 EC 28` and `48 8B 01 FF 49 10 75 2A 49 B8` |
+| `TEXTURE_BANKS_LOCK` | `0x098CC238` | the lock the game's own caller (`0x01ACD760`) holds around the loader | - |
+| `TEXTURE_BANKS_DEVICE` | `0x09C3E068` | pointer to the device the loader opens files with | - |
+| `DIRECT_STORAGE_DEVICE` | `0x078F5E80` | the DirectStorage device. A bank is only given while the pointer above is this one: a bank opened by another device gives the texture reader a handle it cannot use | - |
+| `TEXTURE_BANKS_COUNT` | `0x0929CF18` | u32, the banks there are; their table, right after, has 256 places. None is added from `0xF0` on | - |
+| `TEXTURES_MERGED` | `0x0929DF18` | u8, 1 while searches use one table made of every bank and alias; the loader sets it to 0 | - |
+| `TEXTURE_ALIAS_TABLES` | `0x0929D720` | array of pointers to alias tables | - |
+| `TEXTURE_ALIAS_COUNT` | `0x0929FF20` | u32, how many | - |
+
+**An alias table:** `+0x00` pointer to the keys (u64, rising), followed by as many targets (u64: the key each one stands
+for); `+0x10` u32, how many keys. The first table with a key counts.
+
+**What is done**, under `TEXTURE_BANKS_LOCK`: `TEXTURES_MERGED` to 0 (that table has the aliases as they were); each key
+of the bank that is an alias is made its own target; if the game then finds any of the keys, the bank is refused; else
+it is loaded and every key has to be found. Whatever fails, the aliases get their targets back.
+
+**Check:** the build (the stream hook's: PE timestamp and `SizeOfImage`) and the first bytes above, once; one that
+fails keeps the banks off with one `textures: off:` line in `vimp_stream.log`. Calls are inside an SEH guard; a fault in
+one turns them off for the session.
+
 ## The move a ped plays in a melee fight (`client/animsync.h`, punches)
 
 There is no native that returns it, only `IS_PED_PERFORMING_MELEE_ACTION(ped, flags, hash)`, which compares it with a

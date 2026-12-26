@@ -280,6 +280,10 @@ inline void add_bytes_saturating(std::uintmax_t& total, std::uintmax_t delta) no
     if (ext_lower == "txt" || ext_lower == "md" || ext_lower == "ini") {
         return true;
     }
+    // VI:MP: texture banks are not a type of the game's streaming archives (texture_pools.h).
+    if (ext_lower == "ttpf") {
+        return true;
+    }
     const std::string stem_lower = stream_detail::to_lower_ascii(stem);
     if (stem_lower == "readme" && ext_lower.empty()) {
         return true;

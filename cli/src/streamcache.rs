@@ -329,7 +329,7 @@ mod tests {
         let h = sha256::hex(&[3; 32]);
         let one = |path: &str, size: u64| format!(r#"{{"resource":"r","path":"{path}","sha256":"{h}","size":{size}}}"#);
         let list = |files: &[String]| format!(r#"{{"revision":"{h}","files":[{}]}}"#, files.join(","));
-        assert_eq!(parse_list(&list(&[one("props/bench.zdr", 9), one("bench.ztyp", 9)])).unwrap().files.len(), 2);
+        assert_eq!(parse_list(&list(&[one("props/bench.zdr", 9), one("bench.ztyp", 9), one("shirts.ttpf", 9)])).unwrap().files.len(), 3);
         // Anything it will not write stops the whole list: the game must not say a revision it does not have.
         assert!(parse_list(&list(&[one("a.zdr", 9), one("../evil.zdr", 9)])).unwrap_err().contains("does not take"));
         assert!(parse_list(&list(&[one("x.dll", 9)])).is_err());

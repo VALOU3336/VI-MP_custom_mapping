@@ -57,6 +57,9 @@ public:
     [[nodiscard]] bool uninstall() noexcept;
 
     [[nodiscard]] bool installed() const noexcept;
+
+    // VI:MP: where the game's image is; 0 while the hook is not in.
+    [[nodiscard]] uintptr_t game_base() const noexcept;
 private:
     bool early_addons_requested_ = false;
 };
