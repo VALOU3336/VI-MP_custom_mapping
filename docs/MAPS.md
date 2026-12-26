@@ -212,8 +212,9 @@ not in its streaming archives. A `ttpf` in `stream/` is one more bank: once the 
 - **Players need a launcher that knows them.** An older one refuses to join a server that streams a `ttpf`, as with any
   type it does not know, and says to update VI:MP.
 
-Tried in the game (VI:MP 0.3.9 with this added): a T-shirt and a sweater with pictures of their own, on the player and on
-a `vimp-bot` beside them. Not tried yet: a bank that comes while the game runs, and textures of vehicles or the world.
+Tried in the game: a T-shirt and a sweater with pictures of their own on the player, a bank that comes while the game
+runs, and one that changes then (taken at the next join). On a `vimp-bot` beside the player, with VI:MP 0.3.9 and this
+added. Not tried yet: textures of vehicles or the world.
 
 ### Changing them while players are in
 

@@ -698,8 +698,8 @@ for the banks of its content packs (`TILED_TEXTURE_FILE`). No script native does
 Source: [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) (GPL-3.0),
 `source/src/characters/pool.inc`, commit 08614ed, for the loader, the search, the lock and the globals but the alias
 tables, which are from our reading of the search. Status: *checked* against the 1.0.2.1 exe (2026-12-26: the first
-bytes below, and that the loader, the search and the game's own caller use these globals) and *seen* in VI:MP 0.3.9 with
-this added (2026-12-26).
+bytes below, and that the loader, the search and the game's own caller use these globals) and *seen* in VI:MP
+0.3.10-beta.2 with this added (2026-12-26).
 
 | Name | RVA | Signature and notes | First bytes |
 |---|---|---|---|
